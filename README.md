@@ -1,6 +1,6 @@
 # Contas a receber: painel de inadimplência e risco de atraso
 
-**App no ar:** _link do Render, depois do primeiro deploy_ (plano grátis: a primeira visita pode levar ~1 min para acordar o servidor)
+**App no ar:** https://risco-atraso-contas-a-receber.onrender.com (plano grátis: a primeira visita pode levar ~1 min para acordar o servidor)
 
 Case de estágio (financeiro, dados e automação). A base tem 304 títulos de 44 clientes, com data de
 referência 30/11/2026. Fiz o trabalho em três etapas, cada uma numa pasta:
