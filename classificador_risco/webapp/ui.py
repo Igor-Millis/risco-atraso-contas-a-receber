@@ -122,10 +122,10 @@ h1, h2, h3, h4 {{ font-family: var(--f-head) !important; color: var(--ink); }}
 .av-concl {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }}
 .av-card {{ background: var(--peach-2); border-radius: 18px; padding: 26px 26px 24px; height: 100%; }}
 .av-card .k {{ font: 800 13px var(--f-head); color: var(--orange-text); letter-spacing: .1em; text-transform: uppercase; }}
-.av-card .num {{ font: 800 56px/1 var(--f-head); letter-spacing: -.03em; color: var(--orange); margin: 16px 0 12px; }}
-.av-card h3 {{ font: 800 21px/1.25 var(--f-head) !important; margin: 0 0 8px !important; padding: 0 !important; color: var(--ink) !important; }}
+.av-card .num {{ font: 800 56px/1 var(--f-head); letter-spacing: -.03em; color: var(--orange); margin: 14px 0 8px; }}
+.av-card h3 {{ font: 800 21px/1.25 var(--f-head) !important; min-height: 2.5em; margin: 12px 0 0 !important; padding: 0 !important; color: var(--ink) !important; }}
 .av-card p {{ font-size: 15.5px; line-height: 1.55; color: var(--ink-2); margin: 0; }}
-@media (max-width: 900px) {{ .av-concl {{ grid-template-columns: 1fr; }} }}
+@media (max-width: 900px) {{ .av-concl {{ grid-template-columns: 1fr; }} .av-card h3 {{ min-height: 0; }} }}
 
 /* caixa lateral clara */
 .av-box {{ background: var(--peach-1); border: 1px solid var(--peach-3); border-radius: 16px; padding: 22px 22px 20px; }}
@@ -217,7 +217,7 @@ def kpis(items: list[tuple[str, str, str, bool]]) -> None:
 def conclusion_cards(items: list[dict]) -> None:
     cards = "".join(
         f"<div class='av-card'><div class='k'>{i:02d} · {html.escape(c['tema'])}</div>"
-        f"<div class='num'>{c['numero']}</div><h3>{html.escape(c['titulo'])}</h3><p>{html.escape(c['frase'])}</p></div>"
+        f"<h3>{html.escape(c['titulo'])}</h3><div class='num'>{c['numero']}</div><p>{html.escape(c['frase'])}</p></div>"
         for i, c in enumerate(items, 1))
     st.markdown(f"<div class='av-concl'>{cards}</div>", unsafe_allow_html=True)
 
