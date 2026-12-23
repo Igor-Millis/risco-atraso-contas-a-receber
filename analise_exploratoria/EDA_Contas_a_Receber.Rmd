@@ -1,0 +1,848 @@
+---
+title: "Análise Exploratória de Dados"
+subtitle: "Base de Contas a Receber (jun a dez/2026) · Case Estágio Financeiro: Dados e Automações"
+date: "Data de referência dos cálculos: 30/11/2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    fig_caption: true
+geometry: margin=2.2cm
+mainfont: Calibri
+fontsize: 10pt
+lang: pt-BR
+linkcolor: blue
+header-includes:
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \usepackage[font=small,labelfont=bf]{caption}
+  - \usepackage{booktabs}
+  - \setlength{\parskip}{4pt}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 7, fig.height = 3.2,
+                      out.width = "100%", dpi = 300, dev = "cairo_pdf",
+                      fig.pos = "H")
+suppressPackageStartupMessages({
+  library(ggplot2); library(patchwork); library(kableExtra); library(scales)
+  library(ggrepel); library(forcats); library(knitr)
+})
+source("00_leitura.R", encoding = "UTF-8")   # leitura bruta + derivadas
+
+# ---------------- paleta e tema (paleta de referência validada) -------------
+COR <- list(azul = "#257de0", laranja = "#f47230", aqua = "#00b894",
+            ink = "#191919", ink2 = "#666666", grid = "#e7e7e7", eixo = "#c2c2c2",
+            neutro = "#d9d9d9", bom = "#0aac23", alerta = "#fbb315",
+            serio = "#f18a59", critico = "#dc3c3d",
+            seq250 = "#84b9f3", seq450 = "#257de0", seq650 = "#0f4a96")
+theme_eda <- theme_minimal(base_size = 9) +
+  theme(panel.grid.minor = element_blank(),
+        panel.grid.major.x = element_blank(),
+        panel.grid.major.y = element_line(colour = COR$grid, linewidth = 0.3),
+        axis.line.x = element_line(colour = COR$eixo, linewidth = 0.3),
+        axis.text = element_text(colour = COR$ink2),
+        axis.title = element_text(colour = COR$ink2, size = 8.5),
+        plot.title = element_text(colour = COR$ink, face = "bold", size = 10),
+        plot.subtitle = element_text(colour = COR$ink2, size = 8.5),
+        plot.title.position = "plot",
+        legend.position = "top", legend.justification = "left",
+        legend.title = element_blank(), legend.text = element_text(colour = COR$ink2),
+        strip.text = element_text(colour = COR$ink, face = "bold"))
+theme_set(theme_eda)
+
+# ---------------- formatação pt-BR ----------------
+brl <- function(x, acc = 0.01) number(x, accuracy = acc, big.mark = ".", decimal.mark = ",", prefix = "R$ ")
+num <- function(x, acc = 1) number(x, accuracy = acc, big.mark = ".", decimal.mark = ",")
+pct <- function(x, acc = 0.1) percent(x, accuracy = acc, big.mark = ".", decimal.mark = ",")
+dtb <- function(x) format(x, "%d/%m/%Y")
+mes_lab <- function(x) {
+  m <- c("jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez")
+  paste0(m[month(x)], "/", format(x, "%y"))
+}
+
+tab <- function(d, caption = NULL, widths = NULL, font = 8, longtable = FALSE, align = NULL) {
+  if (!is.null(caption)) caption <- gsub("%", "\\%", caption, fixed = TRUE)
+  k <- kbl(d, booktabs = TRUE, caption = caption, longtable = longtable,
+           align = align, linesep = "", format = "latex") %>%
+    kable_styling(latex_options = c("striped", if (!longtable) "HOLD_position", if (longtable) "repeat_header"),
+                  font_size = font, stripe_color = "gray!8", full_width = FALSE)
+  if (!is.null(widths)) for (i in seq_along(widths))
+    if (!is.na(widths[i])) k <- column_spec(k, i, width = widths[i])
+  k
+}
+
+# ---------------- objetos de apoio ----------------
+cols_orig <- c("id","cliente","cnpj","nf","emissao","vencimento","valor",
+               "dt_pagamento","valor_pago","status","responsavel")
+df <- df %>% mutate(id_num = as.integer(str_remove(id, "T-")),
+                    dia_emis = day(emissao), dia_pag = day(dt_pagamento))
+N <- nrow(df)
+
+moda <- function(x) { x <- x[!is.na(x)]; if (!length(x)) return(NA); ux <- unique(x); ux[which.max(tabulate(match(x, ux)))] }
+cad <- df %>% group_by(cnpj) %>% summarise(
+  n_nomes = n_distinct(cliente), cliente = moda(cliente), titulos = n(),
+  valor_tip = moda(valor), n_valores = n_distinct(valor),
+  dia_tip = moda(dia_venc), n_dias = n_distinct(na.omit(dia_venc)),
+  responsavel = first(responsavel), n_resp = n_distinct(responsavel),
+  meses = n_distinct(na.omit(mes_venc)), dv_ok = all(cnpj_dv_ok), .groups = "drop")
+df <- df %>% left_join(cad %>% select(cnpj, cliente_canon = cliente, valor_tip, dia_tip), by = "cnpj")
+
+# duplicidades
+ids_dup     <- df %>% count(id) %>% filter(n > 1) %>% pull(id)
+n_dup_exato <- sum(duplicated(df[cols_orig]))
+nf_relanc   <- df %>% group_by(nf) %>% filter(n_distinct(id) > 1) %>% ungroup() %>% arrange(nf, id_num)
+ids_relanc  <- nf_relanc %>% group_by(nf) %>% filter(id_num == max(id_num)) %>% pull(id)
+nf_rep      <- df %>% count(nf) %>% filter(n > 1)
+
+# inconsistências
+st_inc   <- df %>% filter(status == "Em aberto", !is.na(valor_pago), saldo <= 0.005)
+pag_erro <- df %>% filter(dt_pagamento < emissao)
+cnpj_inv <- df %>% filter(!cnpj_dv_ok)
+val_out  <- df %>% filter(valor != valor_tip)
+sem_venc <- df %>% filter(is.na(vencimento))
+parciais <- df %>% filter(status == "Pago parcial") %>% mutate(pct_pago = valor_pago / valor)
+
+# indicador preliminar (base bruta)
+calc <- function(d) {
+  v <- d %>% filter(!is.na(vencimento), vencimento < DATA_REF)
+  tibble(titulos_vencidos = sum(v$saldo > 0.005), saldo_vencido = sum(pmax(v$saldo, 0)),
+         valor_vencido = sum(v$valor), taxa = sum(pmax(v$saldo, 0)) / sum(v$valor))
+}
+ind0 <- calc(df)
+```
+
+\newpage
+
+# Sumário executivo
+
+Esta análise exploratória foi feita **antes de qualquer limpeza**: a base foi lida exatamente como veio (cada célula com seu tipo original) e nenhuma linha foi removida ou alterada. O objetivo é conhecer cada variável, entender como elas se relacionam e listar tudo o que precisa ser tratado antes de calcular os indicadores de inadimplência.
+
+**Principais achados**
+
+- A base tem **`r N` linhas e 11 colunas**, com títulos de **`r n_distinct(df$cnpj)` CNPJs** (na prática `r n_distinct(df$cnpj) - nrow(distinct(cnpj_inv, cnpj))` clientes, porque um CNPJ tem erro de digitação) e vencimentos de `r mes_lab(min(df$vencimento, na.rm = TRUE))` a `r mes_lab(max(df$vencimento, na.rm = TRUE))`.
+- **Há registros duplicados de dois tipos:** `r n_dup_exato` linhas idênticas (mesmo ID) e `r length(ids_relanc)` títulos relançados com **outro ID, mas a mesma nota fiscal** (IDs `r paste(ids_relanc, collapse = ", ")`, fora da sequência normal). Todos os relançados estão em aberto e vencidos, então inflam a inadimplência.
+- **O status não é confiável:** `r nrow(st_inc)` títulos marcados como "Em aberto" já têm pagamento integral registrado. Isso é exatamente o risco de "cobrar quem já pagou" descrito na Task 2.
+- **Cada cliente tem um padrão fixo**: uma mensalidade, um dia de vencimento e um responsável. Esse padrão permite detectar erros (o título `r val_out$id[1]`, de `r brl(val_out$valor[1], 1)` contra `r brl(val_out$valor_tip[1], 1)` habituais, provável zero a mais) e preencher os `r nrow(sem_venc)` vencimentos vazios.
+- **Os formatos estão misturados:** `r sum(df$fmt_valor != "numero")` valores em texto e `r sum(df$fmt_emissao != "data Excel") + sum(!df$fmt_venc %in% c("data Excel","vazio")) + sum(!df$fmt_pag %in% c("data Excel","vazio"))` datas em texto, em três padrões diferentes. Também há `r n_distinct(df$cliente)` grafias de nome de cliente para `r n_distinct(df$cnpj)` CNPJs.
+- **O atraso é um hábito de poucos clientes:** a maioria paga em até 5 dias, mas um grupo de clientes recorrentes atrasa de 16 a 38 dias, mês após mês, e costuma pagar perto do vencimento do título seguinte. Na prática, esses clientes vivem um ciclo atrasados. Valor e prazo do título não explicam o atraso.
+- **Indicador preliminar (base bruta, sem limpeza):** `r brl(ind0$saldo_vencido)` de saldo vencido em `r ind0$titulos_vencidos` títulos, ou **`r pct(ind0$taxa)` do valor já vencido**. A seção de pontos de alavanca mostra que só a correção de duplicados e do valor discrepante muda bastante esse número. Por isso, nenhum indicador deve ser apresentado antes da limpeza.
+
+# Estrutura da base e método
+
+## Fonte e leitura
+
+- **Arquivo:** `Case Estagio - Base Contas a Receber.xlsx`. A aba `Titulos` tem os dados e a aba `Dicionario` descreve as colunas.
+- **Leitura:** a planilha foi lida em R com `readxl::read_excel(col_types = "list")`. Assim, cada célula mantém o tipo original (data, número, texto ou vazio). Isso é essencial para diagnosticar formatos misturados, que uma leitura comum converteria ou apagaria sem aviso.
+- **Data de referência:** `r dtb(DATA_REF)`. Um título está **vencido** quando o vencimento é anterior a essa data e ainda há saldo. Nenhum vencimento cai exatamente em 30/11, então não há ambiguidade de borda.
+- **Saldo em aberto** = Valor - Valor Pago (regra do enunciado; um título pago parcialmente continua com saldo).
+
+## Dicionário e utilidade de cada variável
+
+```{r dicionario}
+dic_tab <- tibble(
+  `Variável` = unname(mapa_nomes),
+  `Descrição (dicionário)` = c("Identificador interno do título", "Razão social do cliente", "CNPJ do cliente",
+    "Número da NF de serviço do título", "Data de emissão do boleto/NF", "Data de vencimento do boleto",
+    "Valor do título (R$)", "Data em que o pagamento foi identificado (vazio = não pago)",
+    "Valor efetivamente recebido (R$)", "Situação do título registrada pelo time", "Analista responsável pela carteira"),
+  Papel = c("Chave técnica", "Descritiva", "Chave do cliente", "Chave fiscal", "Data", "Data crítica",
+            "Medida", "Data", "Medida", "Categórica (manual)", "Dimensão"),
+  `Utilidade para a análise` = c(
+    "Identificar o registro; não basta para deduplicar (há relançamentos com ID novo).",
+    "Apenas apresentação. Não serve como chave: há várias grafias por cliente.",
+    "Agrupar por cliente, medir concentração e histórico de pagamento. Chave confiável (com 1 exceção).",
+    "Detectar duplicidade real e conciliar com ERP e banco. É única por título.",
+    "Safra de faturamento, prazo concedido e reconstrução de vencimento faltante.",
+    "Define vencido ou a vencer, dias de atraso e faixas de aging. Base de todo indicador.",
+    "Base de todos os indicadores em R$ (carteira, vencido, ticket).",
+    "Define se houve pagamento e mede o atraso real do cliente.",
+    "Calcula o saldo em aberto e identifica pagamentos parciais.",
+    "Só para auditoria: contradiz os valores em alguns casos. Os cálculos devem usar valores e datas.",
+    "Desempenho por carteira e roteamento da cobrança."))
+tab(dic_tab, caption = "Variáveis da base: descrição, papel e utilidade", widths = c("2.1cm", "3.6cm", "2.1cm", "8cm"), font = 7.5)
+```
+
+## Tipo de cada célula
+
+Cada coluna tem um tipo esperado (data, número ou texto). A Figura \ref{fig:mapa-tipos} mostra, linha a linha, onde o tipo encontrado foge do esperado e onde há células vazias.
+
+```{r mapa-tipos, fig.height=2.7, fig.cap="Mapa de conformidade de tipo por célula (cada coluna vertical fina é uma linha da planilha)"}
+esperado <- c(id = "texto", cliente = "texto", cnpj = "texto", nf = "numero", emissao = "data",
+              vencimento = "data", valor = "numero", dt_pagamento = "data", valor_pago = "numero",
+              status = "texto", responsavel = "texto")
+tp <- tipos %>% pivot_longer(-linha, names_to = "col", values_to = "tipo") %>%
+  mutate(classe = case_when(tipo == "vazio" ~ "Vazio",
+                            tipo == esperado[col] ~ "Conforme",
+                            TRUE ~ "Fora do padrão (texto)"),
+         classe = factor(classe, levels = c("Conforme", "Fora do padrão (texto)", "Vazio")),
+         col = factor(mapa_nomes[col], levels = rev(unname(mapa_nomes))))
+ggplot(tp, aes(linha, col, fill = classe)) +
+  geom_tile(height = 0.85) +
+  scale_fill_manual(values = c("Conforme" = COR$grid, "Fora do padrão (texto)" = COR$laranja, "Vazio" = COR$ink)) +
+  scale_x_continuous(expand = c(0, 0), breaks = c(2, seq(50, 300, 50), 312)) +
+  labs(x = "Linha da planilha", y = NULL) +
+  theme(panel.grid.major.y = element_blank(), axis.line.x = element_blank())
+```
+
+```{r tabela-tipos}
+tt <- tp %>% count(col, classe) %>% pivot_wider(names_from = classe, values_from = n, values_fill = 0) %>%
+  mutate(col = as.character(col))
+fmts <- bind_rows(
+  df %>% count(fmt = fmt_emissao) %>% mutate(col = mapa_nomes["emissao"]),
+  df %>% count(fmt = fmt_venc) %>% mutate(col = mapa_nomes["vencimento"]),
+  df %>% count(fmt = fmt_pag) %>% mutate(col = mapa_nomes["dt_pagamento"]),
+  df %>% count(fmt = fmt_valor) %>% mutate(col = mapa_nomes["valor"])) %>%
+  filter(fmt != "vazio") %>% group_by(col) %>%
+  summarise(`Formatos encontrados` = paste0(fmt, " (", n, ")", collapse = "; "))
+tt <- tibble(col = unname(mapa_nomes)) %>% left_join(tt, by = "col") %>% left_join(fmts, by = "col") %>%
+  mutate(`Formatos encontrados` = coalesce(`Formatos encontrados`, "único")) %>%
+  rename(Coluna = col)
+tab(tt, caption = "Conformidade de tipo e formatos encontrados por coluna", widths = c("2.4cm", NA, NA, NA, "8cm"), font = 7.5)
+```
+
+**Leitura:** os problemas de formato estão nas quatro colunas que alimentam os cálculos: Emissão, Vencimento, Data Pagamento e Valor. Os vazios aparecem em três colunas. Em Data Pagamento e Valor Pago, o vazio é **estrutural** (título não pago). Em Vencimento, é **falha de preenchimento**. Os detalhes estão na seção 6.
+
+\newpage
+# Análise de cada variável
+
+## ID Título
+
+```{r id-calc}
+ids_seq <- df %>% filter(id_num <= 1310)
+faltam <- setdiff(min(ids_seq$id_num):max(ids_seq$id_num), unique(ids_seq$id_num))
+```
+
+- **Formato:** todos seguem o padrão `T-####`. O trecho regular vai de T-`r min(ids_seq$id_num)` a T-`r max(ids_seq$id_num)`, sem lacunas (`r length(faltam)` números faltando).
+- **Unicidade:** são `r n_distinct(df$id)` IDs distintos para `r N` linhas. Os IDs `r paste(ids_dup, collapse = ", ")` aparecem duas vezes, e as duas linhas de cada par são idênticas em todas as colunas.
+- **Fora da sequência:** três IDs saltam para a faixa T-14xx (`r paste(sort(ids_relanc), collapse = ", ")`) e aparecem no meio da planilha, sem respeitar a ordem. São justamente os relançamentos de notas fiscais que já existiam (seção 3.4).
+- **Utilidade:** o ID identifica o registro, mas **não é suficiente para deduplicar**. A chave de negócio do título é a **NF** (ou a combinação CNPJ + vencimento).
+
+```{r id-plot, fig.height=2.6, fig.cap="Número do ID ao longo das linhas: os três pontos isolados no alto são IDs fora da sequência"}
+ggplot(df, aes(linha, id_num)) +
+  geom_point(data = filter(df, id_num <= 1310), colour = COR$azul, size = 0.8) +
+  geom_point(data = filter(df, id_num > 1310), colour = COR$laranja, size = 2.4) +
+  geom_text_repel(data = filter(df, id_num > 1310), aes(label = id), size = 2.8, colour = COR$ink, nudge_y = -25, segment.colour = COR$eixo) +
+  labs(x = "Linha da planilha", y = "Número do ID")
+```
+
+## Cliente
+
+- **Cardinalidade:** `r n_distinct(df$cliente)` grafias distintas para `r n_distinct(df$cnpj)` CNPJs. `r sum(cad$n_nomes > 1)` CNPJs têm mais de uma grafia.
+- **Tipos de variação:** maiúsculas e minúsculas (`r sum(df$cliente == toupper(df$cliente))` linhas em caixa alta), espaços duplos (`r sum(str_detect(df$cliente, "  "))` linhas), espaço sobrando no fim do nome (`r sum(df$cliente != str_trim(df$cliente))` linhas, invisível na planilha), sufixo societário escrito de formas diferentes ou ausente (Ltda / LTDA. / sem sufixo) e abreviação ("Hosp." por "Hospital").
+- **Utilidade:** só para apresentação. **Agrupar por nome faria o mesmo cliente parecer vários**, diluindo a concentração da inadimplência. O agrupamento deve ser feito pelo CNPJ, com um nome canônico por cliente (a grafia mais frequente).
+
+```{r cliente-tab}
+var_nomes <- df %>% group_by(cnpj) %>% filter(n_distinct(cliente) > 1) %>%
+  summarise(`Grafias encontradas (nº de linhas)` = paste0(names(table(cliente)), " (", table(cliente), ")", collapse = " | "),
+            .groups = "drop") %>% rename(CNPJ = cnpj)
+tab(var_nomes, caption = "CNPJs com mais de uma grafia de nome", widths = c("3cm", "13cm"), font = 7)
+```
+
+## CNPJ
+
+- **Formato:** `r sum(df$cnpj_formato_ok)` de `r N` estão no padrão `00.000.000/0000-00`.
+- **Validade:** os dígitos verificadores foram conferidos com o algoritmo oficial. **`r nrow(cnpj_inv)` CNPJ é inválido**: `r cnpj_inv$cnpj` no título `r cnpj_inv$id` (`r cnpj_inv$cliente`). Os outros títulos desse cliente usam `01.610.550/0001-95`, válido. É um erro de digitação (6 trocado por 4), e por isso a base parece ter `r n_distinct(df$cnpj)` clientes quando tem `r n_distinct(df$cnpj) - 1`.
+- **Recorrência:** a maioria dos CNPJs tem um título por mês de vencimento (7 meses). Desvios desse padrão indicam problema (Figura \ref{fig:cnpj-plot}). Com **8 ou 9 títulos**, há duplicidade. Com **1**, é o CNPJ digitado errado. Com **5 ou 6**, são clientes que entraram depois de junho, o que é legítimo.
+
+```{r cnpj-plot, fig.height=5.6, fig.cap="Títulos por CNPJ: o esperado são 7 (um por mês de vencimento, jun a dez)"}
+cp <- cad %>% mutate(rot = paste0(str_trunc(cliente, 32), "  ", cnpj),
+                     tipo = case_when(titulos > 7 ~ "Acima de 7: duplicidade",
+                                      !dv_ok ~ "CNPJ inválido",
+                                      titulos < 7 ~ "Abaixo de 7: entrou depois",
+                                      TRUE ~ "Padrão (7)"),
+                     tipo = factor(tipo, levels = c("Padrão (7)", "Acima de 7: duplicidade", "Abaixo de 7: entrou depois", "CNPJ inválido")))
+ggplot(cp, aes(titulos, fct_reorder(rot, titulos), fill = tipo)) +
+  geom_col(width = 0.75) +
+  geom_text(aes(label = titulos), hjust = -0.3, size = 2.3, colour = COR$ink2) +
+  scale_fill_manual(values = c(COR$neutro, COR$laranja, COR$azul, COR$critico)) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08)), breaks = 0:9) +
+  labs(x = "Nº de títulos", y = NULL) +
+  theme(axis.text.y = element_text(size = 5.6), panel.grid.major.y = element_blank(),
+        panel.grid.major.x = element_line(colour = COR$grid, linewidth = 0.3))
+```
+
+## Nº NF
+
+- **Sequência:** as notas vão de `r min(df$nf)` a `r max(df$nf)`, com `r n_distinct(df$nf)` números distintos e **nenhuma lacuna**. A emissão é contínua e organizada.
+- **Relação com o ID:** a correlação de Spearman entre a NF e o número do ID é `r num(cor(df$nf, df$id_num, method = "spearman"), 0.001)`. As duas são sequenciais e nascem juntas.
+- **Repetições:** `r nrow(nf_rep)` notas aparecem duas vezes (Tabela \ref{tab:nf-rep}). Em `r n_dup_exato` casos é a mesma linha copiada. Em `r length(ids_relanc)` casos, o título foi **relançado com outro ID**, outra grafia de nome e mesmos valores e vencimento.
+- **Utilidade:** é a melhor chave de negócio para deduplicar e conciliar com o ERP e o retorno bancário.
+
+```{r nf-rep}
+nfr <- df %>% filter(nf %in% nf_rep$nf) %>% group_by(nf) %>%
+  summarise(IDs = paste(unique(id), collapse = " / "),
+            Cliente = paste(unique(cliente), collapse = " / "),
+            Vencimento = dtb(first(vencimento)), Valor = brl(first(valor), 1),
+            Status = first(status),
+            Tipo = ifelse(n_distinct(id) == 1, "Linha idêntica", "Relançado com novo ID"), .groups = "drop") %>%
+  rename(NF = nf)
+tab(nfr, caption = "Notas fiscais repetidas", widths = c("1cm", "2.4cm", "5.2cm", "1.7cm", "1.6cm", "1.5cm", "2.6cm"), font = 7)
+```
+
+## Emissão
+
+- **Formatos:** `r sum(df$fmt_emissao == "data Excel")` datas nativas do Excel e `r sum(df$fmt_emissao != "data Excel")` textos `DD/MM/AAAA`. Não há vazios.
+- **Padrão:** a emissão acontece **sempre entre os dias 20 e 22 do mês** e o vencimento é sempre no mês seguinte (`r sum(month(df$emissao %m+% months(1)) == month(df$vencimento), na.rm = TRUE)` de `r sum(!is.na(df$vencimento))` títulos com vencimento). O volume mensal é estável (`r min(table(df$mes_emis))` a `r max(table(df$mes_emis))` títulos por mês).
+- **Utilidade:** define a safra de faturamento e, combinada com o dia de vencimento do cliente, permite **reconstruir vencimentos faltantes**.
+
+```{r emissao-plot, fig.height=2.4, fig.cap="Títulos por mês de emissão e por dia do mês de emissão"}
+p1 <- df %>% count(mes_emis) %>% ggplot(aes(mes_emis, n)) +
+  geom_col(fill = COR$azul, width = 20) + geom_text(aes(label = n), vjust = -0.4, size = 2.6, colour = COR$ink2) +
+  scale_x_date(labels = mes_lab, breaks = unique(df$mes_emis)) + labs(x = "Mês de emissão", y = "Títulos") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15)))
+p2 <- df %>% count(dia_emis) %>% ggplot(aes(factor(dia_emis), n)) +
+  geom_col(fill = COR$azul, width = 0.6) + geom_text(aes(label = n), vjust = -0.4, size = 2.6, colour = COR$ink2) +
+  labs(x = "Dia do mês de emissão", y = NULL) + scale_y_continuous(expand = expansion(mult = c(0, 0.15)))
+p1 + p2 + plot_layout(widths = c(2.2, 1))
+```
+
+## Vencimento
+
+- **Formatos:** `r sum(df$fmt_venc == "data Excel")` datas nativas, `r sum(df$fmt_venc == "texto AAAA-MM-DD")` textos `AAAA-MM-DD` e **`r nrow(sem_venc)` vazios** (`r paste(sem_venc$id, collapse = ", ")`).
+- **Dias de vencimento:** só existem cinco (5, 10, 15, 20 e 25). Cada CNPJ usa **sempre o mesmo dia** (`r sum(cad$n_dias == 1)` de `r nrow(cad)` CNPJs com um único dia).
+- **Período:** de `r dtb(min(df$vencimento, na.rm = TRUE))` a `r dtb(max(df$vencimento, na.rm = TRUE))`. Os títulos de **dezembro (`r sum(df$vencimento > DATA_REF, na.rm = TRUE)`) ainda não venceram** na data de referência e não podem entrar como inadimplência, mesmo com status "Em aberto".
+- **Utilidade:** é a variável mais importante para a inadimplência. Define vencido ou a vencer, dias de atraso e faixa de aging.
+
+```{r venc-plot, fig.height=2.4, fig.cap="Títulos por mês de vencimento (a linha marca a data de referência) e por dia do vencimento"}
+vm <- df %>% filter(!is.na(vencimento)) %>% count(mes_venc)
+p1 <- ggplot(vm, aes(mes_venc, n, fill = mes_venc > DATA_REF)) +
+  geom_col(width = 20) + geom_text(aes(label = n), vjust = -0.4, size = 2.6, colour = COR$ink2) +
+  geom_vline(xintercept = DATA_REF, colour = COR$ink, linetype = "dashed", linewidth = 0.4) +
+  annotate("text", x = DATA_REF, y = 25, label = "30/11", hjust = 1.1, size = 2.6, colour = COR$ink) +
+  scale_fill_manual(values = c(`FALSE` = COR$azul, `TRUE` = COR$neutro), labels = c("Já venceu", "A vencer")) +
+  scale_x_date(labels = mes_lab, breaks = vm$mes_venc) + labs(x = "Mês de vencimento", y = "Títulos") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15)))
+p2 <- df %>% filter(!is.na(dia_venc)) %>% count(dia_venc) %>% ggplot(aes(factor(dia_venc), n)) +
+  geom_col(fill = COR$azul, width = 0.6) + geom_text(aes(label = n), vjust = -0.4, size = 2.6, colour = COR$ink2) +
+  labs(x = "Dia do vencimento", y = NULL) + scale_y_continuous(expand = expansion(mult = c(0, 0.15)))
+p1 + p2 + plot_layout(widths = c(2.2, 1))
+```
+
+## Valor
+
+```{r valor-calc}
+qv <- quantile(df$valor, c(.25, .75)); iqr_v <- diff(qv); lim_v <- qv[2] + 1.5 * iqr_v
+```
+
+- **Formatos:** `r sum(df$fmt_valor == "numero")` números, `r sum(df$fmt_valor == "texto 'R$ 9.999,99'")` textos no padrão brasileiro (`R$ 9.800,00`) e `r sum(df$fmt_valor == "texto '9999.99'")` textos com ponto decimal (`1450.00`). Os dois padrões de texto exigem conversões diferentes: aplicar uma regra única corromperia os valores (por exemplo, `1450.00` virando 145.000).
+- **Distribuição:** só existem **`r n_distinct(df$valor)` valores distintos**, que funcionam como **planos de assinatura**. A média é `r brl(mean(df$valor))`, a mediana `r brl(median(df$valor))` e a soma da carteira `r brl(sum(df$valor))` (bruta, com duplicados).
+- **Valor isolado:** `r brl(max(df$valor), 1)` aparece uma única vez (`r df$id[which.max(df$valor)]`). Fica acima do limite de outlier pelo intervalo interquartil (`r brl(lim_v, 1)`) e é **10 vezes** a mensalidade habitual desse cliente (`r brl(val_out$valor_tip[1], 1)`).
+- **Utilidade:** é a base de todos os indicadores em R$.
+
+```{r valor-plot, fig.height=2.6, fig.cap="Frequência de cada valor de título: 12 valores fixos, compatíveis com planos de assinatura"}
+vv <- df %>% count(valor) %>% mutate(rot = brl(valor, 0.01), iso = valor == max(valor))
+ggplot(vv, aes(fct_reorder(rot, valor), n, fill = iso)) +
+  geom_col(width = 0.7) + geom_text(aes(label = n), vjust = -0.4, size = 2.6, colour = COR$ink2) +
+  scale_fill_manual(values = c(`FALSE` = COR$azul, `TRUE` = COR$laranja), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(x = "Valor do título", y = "Títulos") + theme(axis.text.x = element_text(angle = 35, hjust = 1, size = 7))
+```
+
+## Data Pagamento
+
+- **Formatos:** `r sum(df$fmt_pag == "data Excel")` datas nativas, `r sum(df$fmt_pag == "texto DD.MM.AAAA")` textos `DD.MM.AAAA` e `r sum(df$fmt_pag == "vazio")` vazios.
+- **Vazios:** pelo dicionário, vazio significa "não pago". Os `r sum(is.na(df$dt_pagamento))` vazios coincidem exatamente com os vazios de Valor Pago, o que é consistente.
+- **Erro de data:** `r pag_erro$id` (`r pag_erro$cliente`) tem pagamento em **`r dtb(pag_erro$dt_pagamento)`**, antes da própria emissão (`r dtb(pag_erro$emissao)`). É provável erro de ano (2025 no lugar de 2026), que gera um "atraso" de `r pag_erro$atraso_pag` dias.
+- **Atenção conceitual:** o dicionário diz "data em que o pagamento foi **identificado**", que pode ser depois da data real do pagamento (demora no retorno do banco, citada na Task 2). O atraso medido pode estar superestimado em alguns dias.
+- **Utilidade:** define se o título foi pago e mede o comportamento de pagamento de cada cliente.
+
+## Valor Pago
+
+- **Vazios:** `r sum(is.na(df$valor_pago))`, os mesmos títulos sem data de pagamento.
+- **Comparação com o Valor:** `r sum(abs(df$valor_pago - df$valor) < 0.005, na.rm = TRUE)` títulos pagos integralmente, `r sum(df$valor_pago < df$valor - 0.005, na.rm = TRUE)` pagos a menor e **nenhum pago a maior**.
+- **Parciais:** a Tabela \ref{tab:parciais} mostra que existem dois perfis. `r sum(parciais$pct_pago < 0.9)` títulos foram pagos em **`r pct(min(parciais$pct_pago), 1)` a `r pct(max(parciais$pct_pago[parciais$pct_pago < 0.9]), 1)`** do valor (parcial de verdade). Outros `r sum(parciais$pct_pago > 0.9)` foram pagos em **`r pct(min(parciais$pct_pago[parciais$pct_pago > 0.9]), 1)` a `r pct(max(parciais$pct_pago), 1)`**: o saldo de 3% a 7% é compatível com **retenção de impostos na fonte ou desconto**, e não com inadimplência. Vale confirmar com a empresa.
+
+```{r parciais}
+pt <- parciais %>% transmute(ID = id, Cliente = cliente, Vencimento = dtb(vencimento), Valor = brl(valor),
+                             `Valor pago` = brl(valor_pago), `% pago` = pct(pct_pago, 1), Saldo = brl(saldo))
+tab(pt, caption = "Títulos com pagamento parcial", widths = c("1.3cm", "4.6cm", rep(NA, 5)), font = 7.5)
+```
+
+## Status
+
+```{r status-calc}
+st <- df %>% count(status) %>% mutate(p = n / sum(n))
+```
+
+- **Categorias:** `r paste0(st$status, " (", st$n, ", ", pct(st$p), ")", collapse = "; ")`. Não há grafias variantes nem vazios.
+- **Confiabilidade:** é uma variável **preenchida manualmente** e contradiz os valores em `r nrow(st_inc)` casos ("Em aberto" com pagamento integral). Também não diferencia vencido de a vencer: os `r sum(df$status == "Em aberto" & df$vencimento > DATA_REF, na.rm = TRUE)` títulos de dezembro também estão "Em aberto".
+- **Utilidade:** serve para **auditar o processo**, mas não para calcular. A situação de cada título deve ser derivada de Vencimento, Valor e Valor Pago (seção 4.6).
+
+## Responsável
+
+- **Categorias:** Carla (`r sum(df$responsavel == "Carla")` títulos) e Rafael (`r sum(df$responsavel == "Rafael")` títulos), uma divisão equilibrada.
+- **Carteira fixa:** cada CNPJ tem **um único responsável** (`r sum(cad$n_resp == 1)` de `r nrow(cad)`), sem trocas no período.
+- **Utilidade:** comparar desempenho entre carteiras e direcionar a cobrança.
+
+```{r resp-tab}
+rt <- df %>% group_by(Responsável = responsavel) %>%
+  summarise(CNPJs = n_distinct(cnpj), `Títulos` = n(), `Carteira (R$)` = brl(sum(valor), 1),
+            `Vencidos c/ saldo` = sum(situacao_ref == "Vencido com saldo"),
+            `Saldo vencido (R$)` = brl(sum(saldo[situacao_ref == "Vencido com saldo"]), 1),
+            `Atraso mediano pag. (dias)` = num(median(atraso_pag[atraso_pag > -100], na.rm = TRUE), 0.1), .groups = "drop")
+tab(rt, caption = "Resumo por responsável (base bruta)", font = 7.5)
+```
+
+\newpage
+# Relação entre as variáveis
+
+## Correlação entre variáveis numéricas
+
+Foi usada a correlação de **Spearman** (por postos), mais adequada porque as variáveis têm poucos valores distintos e outliers. As datas entram como números (dias). Os pares sem informação (por exemplo, atraso de título não pago) são ignorados em cada cálculo.
+
+```{r corr, fig.height=4.2, fig.cap="Matriz de correlação de Spearman entre variáveis numéricas e derivadas"}
+mn <- df %>% transmute(`ID (nº)` = id_num, NF = nf, `Emissão` = as.numeric(emissao),
+                       `Vencimento` = as.numeric(vencimento), `Dia venc.` = dia_venc,
+                       `Prazo (dias)` = prazo_dias, Valor = valor, `Valor pago` = valor_pago,
+                       Saldo = saldo, `Atraso pag.` = ifelse(atraso_pag > -100, atraso_pag, NA))
+cm <- cor(mn, method = "spearman", use = "pairwise.complete.obs")
+cml <- as.data.frame(as.table(cm)) %>%
+  mutate(i = as.integer(Var1), j = as.integer(Var2)) %>% filter(i > j)
+ggplot(cml, aes(Var2, fct_rev(Var1), fill = Freq)) +
+  geom_tile(colour = "white", linewidth = 0.6) +
+  geom_text(aes(label = num(Freq, 0.01)), size = 2.5, colour = COR$ink) +
+  scale_fill_gradient2(low = COR$critico, mid = "#efefef", high = COR$azul, midpoint = 0, limits = c(-1, 1),
+                       name = "rho") +
+  labs(x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1), panel.grid.major.y = element_blank(),
+        axis.line.x = element_blank(), legend.position = "right", legend.title = element_text(colour = COR$ink2))
+```
+
+**Leitura:**
+
+- **ID, NF, Emissão e Vencimento** têm correlação próxima de 1 entre si. São todos "relógios" da mesma emissão sequencial, então não trazem informação independente.
+- **Prazo e dia do vencimento** são fortemente correlacionados. Como a emissão é sempre entre os dias 20 e 22, o prazo é praticamente determinado pelo dia de vencimento do cliente (seção 4.3).
+- **Valor e Valor Pago** são quase idênticos, porque a maioria dos títulos é paga integralmente.
+- **O atraso de pagamento não tem relação relevante com o valor nem com o prazo.** O atraso é um comportamento **do cliente**, e não do tamanho do título (seção 4.4).
+
+## Atributos fixos do cliente (CNPJ)
+
+Cruzar CNPJ com as demais colunas revela uma estrutura forte: **cada cliente tem um "contrato" fixo**. Isso transforma qualquer desvio em sinal de erro.
+
+```{r atributos}
+at <- tibble(
+  Atributo = c("Grafia do nome", "Valor da mensalidade", "Dia de vencimento", "Responsável"),
+  `CNPJs com valor único` = c(sum(cad$n_nomes == 1), sum(cad$n_valores == 1), sum(cad$n_dias == 1), sum(cad$n_resp == 1)),
+  `CNPJs com mais de um` = c(sum(cad$n_nomes > 1), sum(cad$n_valores > 1), sum(cad$n_dias > 1), sum(cad$n_resp > 1)),
+  `Leitura` = c("Variação é só de digitação: não usar o nome como chave",
+                paste0("Única exceção: ", cad$cliente[cad$n_valores > 1], " (", val_out$id, " = ", brl(val_out$valor, 1), ")"),
+                "Permite reconstruir os vencimentos vazios",
+                "Carteiras estáveis: comparação entre analistas é justa"))
+tab(at, caption = "Consistência dos atributos por CNPJ", widths = c("3cm", "2.2cm", "2.2cm", "8.3cm"), font = 7.5)
+```
+
+## Emissão x Vencimento (prazo concedido)
+
+O prazo entre emissão e vencimento vai de `r min(df$prazo_dias, na.rm = TRUE)` a `r max(df$prazo_dias, na.rm = TRUE)` dias (mediana de `r median(df$prazo_dias, na.rm = TRUE)`). A Figura \ref{fig:prazo} mostra que ele é explicado quase por inteiro pelo dia de vencimento. Clientes com vencimento no dia 5 recebem o boleto cerca de 2 semanas antes. Clientes com vencimento no dia 25, cerca de 5 semanas antes. **Nenhum prazo é anômalo.**
+
+```{r prazo, fig.height=2.5, fig.cap="Prazo concedido (emissão até vencimento) por dia de vencimento"}
+ggplot(filter(df, !is.na(prazo_dias)), aes(factor(dia_venc), prazo_dias)) +
+  geom_jitter(width = 0.15, height = 0.3, colour = COR$azul, alpha = 0.6, size = 1) +
+  labs(x = "Dia do vencimento", y = "Prazo (dias)")
+```
+
+## Vencimento x Pagamento (atraso)
+
+```{r atraso-calc}
+ap <- df %>% filter(!is.na(atraso_pag), atraso_pag > -100)
+fx <- ap %>% mutate(f = cut(atraso_pag, c(-Inf, 0, 5, 15, 30, Inf),
+                            labels = c("No prazo ou antes", "1 a 5 dias", "6 a 15 dias", "16 a 30 dias", "Mais de 30 dias"))) %>%
+  count(f) %>% mutate(p = n / sum(n))
+tarde <- ap %>% filter(atraso_pag > 15)
+cron <- ap %>% group_by(cnpj) %>% summarise(cliente = first(cliente_canon), n = n(), tarde = sum(atraso_pag > 15), .groups = "drop") %>%
+  filter(tarde >= 2) %>% arrange(desc(tarde))
+venc_cli <- df %>% filter(!is.na(vencimento)) %>% select(cnpj, v2 = vencimento)
+tarde <- tarde %>% rowwise() %>%
+  mutate(prox = suppressWarnings(min(venc_cli$v2[venc_cli$cnpj == cnpj & venc_cli$v2 > vencimento])),
+         d_prox = as.numeric(dt_pagamento - prox)) %>% ungroup()
+q_prox <- quantile(tarde$d_prox, c(.25, .5, .75), na.rm = TRUE)
+pct_tarde_cron <- mean(tarde$cnpj %in% cron$cnpj)
+```
+
+Considerando os `r nrow(ap)` títulos com pagamento (sem o caso com erro de ano), o atraso está **concentrado no prazo, com uma cauda longa** (Figura \ref{fig:atraso}):
+
+- `r pct(sum(fx$p[1:2]))` pagam no prazo ou com até 5 dias de atraso;
+- `r pct(fx$p[fx$f == "6 a 15 dias"])` pagam entre 6 e 15 dias depois;
+- `r pct(fx$p[fx$f == "16 a 30 dias"])` pagam entre 16 e 30 dias depois e `r pct(fx$p[fx$f == "Mais de 30 dias"])` pagam **mais de 30 dias depois** (até `r max(ap$atraso_pag)` dias).
+
+**O atraso acima de 15 dias não é aleatório.** `r pct(pct_tarde_cron, 1)` desses casos vêm de **`r nrow(cron)` clientes recorrentes** (2 ou mais pagamentos com mais de 15 dias de atraso), como `r paste(head(cron$cliente, 4), collapse = ", ")`. A seção 4.8 mostra o padrão mês a mês.
+
+**Quando atrasam, esses clientes pagam perto do vencimento do título seguinte**: mediana de `r num(q_prox[2])` dias em relação a ele, com metade dos casos entre `r num(q_prox[1])` e `r num(q_prox[3])` dias. Na prática, **ficam um ciclo atrás**, e o boleto seguinte parece funcionar como lembrete. Já o dia do mês do pagamento é espalhado (mediana: dia `r median(tarde$dia_pag)`), então **os dados não mostram ligação direta com a cobrança feita no dia 5**. A relação com a rotina de cobrança da Task 2 é uma hipótese a testar, e não uma conclusão. O que os dados sustentam é que esse grupo é pequeno, identificável e previsível: um alvo natural para uma régua de cobrança que aja logo após o vencimento.
+
+```{r atraso, fig.height=2.7, fig.cap="Distribuição do atraso de pagamento (esquerda) e, para os atrasos acima de 15 dias, a data do pagamento em relação ao vencimento do título seguinte do mesmo cliente (direita)"}
+p1 <- ggplot(ap, aes(atraso_pag)) +
+  geom_histogram(binwidth = 2, boundary = 0, fill = COR$azul, colour = "white", linewidth = 0.3) +
+  geom_vline(xintercept = 0, colour = COR$ink, linetype = "dashed", linewidth = 0.4) +
+  labs(x = "Dias entre vencimento e pagamento (negativo = antecipado)", y = "Títulos")
+p2 <- ggplot(filter(tarde, !is.na(d_prox)), aes(d_prox)) +
+  geom_histogram(binwidth = 2, boundary = 0, fill = COR$laranja, colour = "white", linewidth = 0.3) +
+  geom_vline(xintercept = 0, colour = COR$ink, linetype = "dashed", linewidth = 0.4) +
+  annotate("text", x = 0.5, y = Inf, label = "vencimento\nseguinte", vjust = 1.3, hjust = 0, size = 2.4, colour = COR$ink, lineheight = 0.9) +
+  labs(x = "Dias entre o pagamento e o vencimento seguinte", y = NULL)
+p1 + p2 + plot_layout(widths = c(1.6, 1))
+```
+
+## Valor x Valor Pago
+
+```{r valor-pago, fig.height=2.8, fig.cap="Valor do título x valor pago: pontos fora da diagonal são pagamentos parciais"}
+vp <- df %>% filter(!is.na(valor_pago))
+ggplot(vp, aes(valor, valor_pago)) +
+  geom_abline(slope = 1, intercept = 0, colour = COR$eixo, linewidth = 0.4) +
+  geom_point(data = filter(vp, abs(saldo) < 0.005), colour = COR$azul, size = 1.6, alpha = 0.5) +
+  geom_point(data = filter(vp, saldo > 0.005), colour = COR$laranja, size = 2.6) +
+  geom_text_repel(data = filter(vp, saldo > 0.005), aes(label = paste0(id, " (", pct(valor_pago / valor, 1), ")")),
+                  size = 2.5, colour = COR$ink, min.segment.length = 0, segment.colour = COR$eixo) +
+  scale_x_continuous(labels = function(x) brl(x, 1), expand = expansion(mult = c(0.04, 0.08))) +
+  scale_y_continuous(labels = function(x) brl(x, 1), expand = expansion(mult = c(0.04, 0.1))) +
+  labs(x = "Valor do título", y = "Valor pago")
+```
+
+## Status x Situação real
+
+A Tabela \ref{tab:status-sit} cruza o status registrado com a **situação derivada dos dados** na data de referência: quitado (saldo zero), a vencer, vencido com saldo, ou sem vencimento.
+
+```{r status-sit}
+ss <- df %>% count(Status = status, situacao_ref) %>%
+  pivot_wider(names_from = situacao_ref, values_from = n, values_fill = 0) %>%
+  mutate(Total = rowSums(across(where(is.numeric))))
+tab(ss, caption = "Status registrado x situação calculada a partir dos valores e datas", font = 8)
+```
+
+- **"Em aberto" mistura três situações diferentes:** títulos que ainda vão vencer, títulos vencidos de fato e `r nrow(st_inc)` títulos já quitados. Usar o status como medida de inadimplência superestima o problema.
+- **"Pago parcial"** está sempre vencido com saldo, o que é consistente.
+
+## Evolução mensal
+
+```{r mensal, fig.height=2.9, fig.cap="Valor dos títulos por mês de vencimento, dividido pela situação na data de referência"}
+cores_sit <- c("Quitado" = COR$bom, "A vencer" = COR$neutro, "Vencido com saldo" = COR$critico, "Sem vencimento" = COR$alerta)
+mm <- df %>% mutate(mes = coalesce(mes_venc, floor_date(emissao %m+% months(1), "month")),
+                    parte = case_when(situacao_ref == "Vencido com saldo" ~ saldo, TRUE ~ valor)) %>%
+  mutate(situacao_ref = factor(situacao_ref, levels = names(cores_sit))) %>%
+  group_by(mes, situacao_ref) %>% summarise(v = sum(parte), .groups = "drop")
+ggplot(mm, aes(mes, v, fill = situacao_ref)) +
+  geom_col(width = 22, colour = "white", linewidth = 0.4) +
+  scale_fill_manual(values = cores_sit) +
+  scale_x_date(labels = mes_lab, breaks = unique(mm$mes)) +
+  scale_y_continuous(labels = function(x) brl(x, 1), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Mês de vencimento", y = NULL)
+```
+
+O saldo vencido aparece em todos os meses desde agosto e se **concentra em novembro**, o mês mais recente. Parte disso tende a ser o atraso habitual: como visto na seção 4.4, os clientes recorrentes costumam pagar perto do vencimento seguinte. Nos meses anteriores, o saldo que sobrou é de títulos parados há 45 a 110 dias, com risco maior de não serem recebidos. Na parte vencida, o gráfico mostra só o saldo, e não o valor cheio dos parciais.
+
+## Comportamento de cada cliente ao longo do tempo
+
+A Figura \ref{fig:heat-cli} resume, para cada cliente e mês, como o título terminou. Ela deixa visível o que nenhuma média mostra: **o atraso é um hábito de clientes específicos**, que se repete todo mês.
+
+```{r heat-cli, fig.height=7.4, fig.cap="Situação de cada título por cliente e mês de vencimento (o número 2 indica dois títulos no mesmo mês, ou seja, duplicidade)"}
+niveis <- c("Pago no prazo", "Pago 1 a 15 dias após", "Pago mais de 15 dias após", "Parcial (com saldo)",
+            "Vencido sem pagamento", "A vencer", "Sem vencimento")
+cores_h <- c(COR$seq250, COR$seq450, COR$seq650, COR$serio, COR$critico, COR$grid, COR$alerta)
+hc <- df %>% mutate(
+  mes = coalesce(mes_venc, floor_date(emissao %m+% months(1), "month")),
+  cat = case_when(is.na(vencimento) ~ "Sem vencimento",
+                  saldo > 0.005 & vencimento >= DATA_REF ~ "A vencer",
+                  saldo > 0.005 & !is.na(valor_pago) ~ "Parcial (com saldo)",
+                  saldo > 0.005 ~ "Vencido sem pagamento",
+                  atraso_pag <= 0 ~ "Pago no prazo",
+                  atraso_pag <= 15 ~ "Pago 1 a 15 dias após",
+                  TRUE ~ "Pago mais de 15 dias após"),
+  cat = factor(cat, levels = niveis)) %>%
+  group_by(cliente_canon, mes) %>%
+  summarise(cat = niveis[max(as.integer(cat))], n = n(), .groups = "drop") %>%
+  mutate(cat = factor(cat, levels = niveis))
+ordem <- hc %>% group_by(cliente_canon) %>%
+  summarise(s = sum(as.integer(cat) %in% 3:5) * 10 + sum(as.integer(cat) == 2)) %>% arrange(s)
+hc$cliente_canon <- factor(hc$cliente_canon, levels = ordem$cliente_canon)
+ggplot(hc, aes(mes, cliente_canon, fill = cat)) +
+  geom_tile(colour = "white", linewidth = 0.6) +
+  geom_text(data = filter(hc, n > 1), aes(label = n), size = 2.4, colour = "white", fontface = "bold") +
+  scale_fill_manual(values = setNames(cores_h, niveis), drop = FALSE) +
+  scale_x_date(labels = mes_lab, breaks = sort(unique(hc$mes)), expand = c(0, 0)) +
+  labs(x = "Mês de vencimento", y = NULL) +
+  guides(fill = guide_legend(nrow = 2)) +
+  theme(axis.text.y = element_text(size = 6), panel.grid.major.y = element_blank(), axis.line.x = element_blank(),
+        legend.text = element_text(size = 7))
+```
+
+\newpage
+# Lista de possíveis problemas
+
+```{r problemas-calc}
+venc_df <- function(d) d %>% filter(!is.na(vencimento), vencimento < DATA_REF, saldo > 0.005)
+copias <- df[duplicated(df[cols_orig]), ]
+imp_dup  <- sum(venc_df(copias)$saldo)
+imp_rel  <- sum(venc_df(filter(df, id %in% ids_relanc))$saldo)
+imp_val  <- val_out$valor[1] - val_out$valor_tip[1]
+sv_aberto <- sem_venc %>% filter(saldo > 0.005)
+n_txt_data <- sum(df$fmt_emissao != "data Excel") + sum(!df$fmt_venc %in% c("data Excel", "vazio")) + sum(!df$fmt_pag %in% c("data Excel", "vazio"))
+residuais <- parciais %>% filter(pct_pago > 0.9)
+```
+
+A Tabela \ref{tab:problemas} consolida tudo o que foi encontrado. A **severidade** considera o efeito no objetivo do case, que é medir a inadimplência real:
+
+- **Alta:** muda diretamente o saldo vencido ou a classificação de títulos;
+- **Média:** afeta agrupamentos ou métricas secundárias, ou impede o cálculo se não for tratado;
+- **Baixa:** cosmético ou de controle.
+
+```{r problemas}
+pb <- tribble(
+  ~`Cód.`, ~Problema, ~Coluna, ~Registros, ~`Impacto`, ~Sev.,
+  "P01", "Linhas duplicadas idênticas (mesmo ID e mesmos dados)", "Todas", paste(ids_dup, collapse = ", "),
+    paste0("Infla carteira e contagens; ", brl(imp_dup, 1), " a mais no saldo vencido"), "Alta",
+  "P02", "Título relançado com novo ID (mesma NF, nome em outra grafia)", "ID / NF", paste(ids_relanc, collapse = ", "),
+    paste0(brl(imp_rel, 1), " a mais no saldo vencido; IDs fora da sequência"), "Alta",
+  "P03", "Status \"Em aberto\" em título já pago integralmente", "Status", paste(st_inc$id, collapse = ", "),
+    "Cobrança indevida de quem já pagou; status superestima a inadimplência", "Alta",
+  "P04", "Valor 10x maior que a mensalidade do cliente (provável zero a mais)", "Valor", val_out$id[1],
+    paste0(brl(imp_val, 1), " a mais no saldo vencido, maior título da base"), "Alta",
+  "P05", "Vencimento vazio", "Vencimento", paste(sem_venc$id, collapse = ", "),
+    paste0(nrow(sv_aberto), " em aberto (", brl(sum(sv_aberto$saldo), 1), ") ficam fora do cálculo de vencido"), "Alta",
+  "P06", "Títulos a vencer (dez/2026) com status \"Em aberto\"", "Status / Vencimento",
+    paste(sum(df$status == "Em aberto" & df$vencimento > DATA_REF, na.rm = TRUE), "títulos"),
+    "Se contados como inadimplência, inflam o indicador (regra, não erro)", "Alta",
+  "P07", "Pagamento parcial com saldo residual de 3% a 7%", "Valor Pago", paste(residuais$id, collapse = ", "),
+    "Pode ser retenção de impostos ou desconto, e não inadimplência: validar", "Média",
+  "P08", "Data de pagamento anterior à emissão (ano 2025)", "Data Pagamento", pag_erro$id,
+    paste0("Atraso de ", pag_erro$atraso_pag, " dias distorce médias de atraso"), "Média",
+  "P09", "CNPJ com dígito verificador inválido", "CNPJ", cnpj_inv$id,
+    "Um cliente vira dois; quebra o histórico do cliente", "Média",
+  "P10", "Mesmo cliente com várias grafias", "Cliente", paste(sum(cad$n_nomes > 1), "CNPJs"),
+    paste0(n_distinct(df$cliente), " nomes para ", n_distinct(df$cnpj), " CNPJs; agrupar por nome fragmenta clientes"), "Média",
+  "P11", "Valores armazenados como texto em 2 padrões", "Valor", paste(sum(df$fmt_valor != "numero"), "linhas"),
+    "Conversão única corrompe valores (\"1450.00\" vs \"R$ 1.450,00\")", "Média",
+  "P12", "Datas como texto em 3 padrões", "Emissão / Venc. / Pag.", paste(n_txt_data, "células"),
+    "Datas não reconhecidas viram vazio ou trocam dia e mês", "Média",
+  "P13", "Data de pagamento = data de identificação, não de pagamento", "Data Pagamento", "Conceitual",
+    "Atraso pode estar superestimado pela demora do retorno bancário", "Baixa",
+  "P14", "Linhas fora de ordem (registros inseridos no meio)", "Ordem", paste(sort(ids_relanc), collapse = ", "),
+    "Sinal de digitação manual posterior; dificulta auditoria", "Baixa")
+tab(pb, caption = "Problemas identificados na base", longtable = TRUE,
+    widths = c("0.8cm", "4.3cm", "2.1cm", "2.8cm", "4.8cm", "0.9cm"), font = 7)
+```
+
+# Dados faltantes
+
+```{r faltantes}
+fl <- tibble(Coluna = unname(mapa_nomes),
+             Vazios = c(colSums(is.na(df[cols_orig])))) %>%
+  mutate(`%` = pct(Vazios / N),
+         Natureza = case_when(Vazios == 0 ~ "-",
+                              Coluna %in% c("Data Pagamento", "Valor Pago") ~ "Estrutural (= não pago)",
+                              TRUE ~ "Falha de preenchimento"),
+         `Tratamento sugerido` = case_when(
+           Vazios == 0 ~ "-",
+           Coluna == "Vencimento" ~ "Reconstruir: dia de vencimento do cliente + mês seguinte à emissão",
+           TRUE ~ "Manter vazio: Valor Pago = 0 no cálculo do saldo"))
+tab(fl, caption = "Vazios por coluna", widths = c("2.4cm", "1.2cm", "1.2cm", "3.6cm", "7.6cm"), font = 7.5)
+```
+
+- **Vazios estruturais:** as `r sum(is.na(df$dt_pagamento))` linhas sem Data Pagamento são as mesmas sem Valor Pago. O vazio tem significado (título não pago) e não deve ser preenchido.
+- **Vazios por falha:** os `r nrow(sem_venc)` vencimentos vazios. Dois deles são de títulos já pagos (afetam só a medida de atraso) e dois estão em aberto (afetam a inadimplência).
+- **Vazios disfarçados:** não há textos como "-", "N/A" ou espaços em branco. Mas o **status "Em aberto" funciona como um vazio disfarçado** em `r nrow(st_inc)` casos: a informação de pagamento existe e não foi refletida no status.
+
+**Reconstrução proposta dos vencimentos.** Todos os clientes usam um único dia de vencimento e o vencimento é sempre no mês seguinte ao da emissão. Assim, a data provável é determinística:
+
+```{r imputacao}
+imp <- sem_venc %>% mutate(sug = make_date(year(emissao %m+% months(1)), month(emissao %m+% months(1)), dia_tip)) %>%
+  transmute(ID = id, Cliente = cliente_canon, `Emissão` = dtb(emissao), `Dia venc. do cliente` = dia_tip,
+            `Vencimento sugerido` = dtb(sug), Status = status,
+            `Pagamento` = ifelse(is.na(dt_pagamento), "-", dtb(dt_pagamento)),
+            `Efeito` = ifelse(is.na(dt_pagamento), ifelse(sug < DATA_REF, "Passa a contar como vencido", "A vencer"), "Permite medir o atraso"))
+tab(imp, caption = "Vencimentos vazios e data sugerida", font = 7.5)
+```
+
+Nos dois títulos já pagos, o pagamento ocorreu 2 dias depois do vencimento sugerido, o que confirma que a regra é plausível.
+
+\newpage
+
+# Outliers
+
+Foram usados dois critérios complementares:
+
+1. **Estatístico (regra do intervalo interquartil):** valores abaixo de Q1 - 1,5 x IQR ou acima de Q3 + 1,5 x IQR.
+2. **De negócio:** desvio em relação ao padrão do próprio cliente (mensalidade e dia fixos) ou impossibilidade lógica (pagamento antes da emissão).
+
+Um outlier estatístico **não é necessariamente um erro**. A Tabela \ref{tab:outliers-tab} separa os dois casos.
+
+```{r outliers-plot, fig.height=2.7, fig.cap="Distribuição das variáveis contínuas: pontos laranja estão fora dos limites do intervalo interquartil"}
+iqr_lim <- function(x) { q <- quantile(x, c(.25, .75), na.rm = TRUE); c(q[1] - 1.5 * diff(q), q[2] + 1.5 * diff(q)) }
+ol <- bind_rows(
+  df %>% transmute(id, var = "Valor (R$)", x = valor),
+  df %>% filter(!is.na(atraso_pag)) %>% transmute(id, var = "Atraso de pagamento (dias)", x = atraso_pag),
+  df %>% filter(!is.na(prazo_dias)) %>% transmute(id, var = "Prazo emissão-vencimento (dias)", x = prazo_dias)) %>%
+  group_by(var) %>% mutate(lo = iqr_lim(x)[1], hi = iqr_lim(x)[2], out = x < lo | x > hi) %>% ungroup()
+ggplot(ol, aes(x, 0)) +
+  geom_boxplot(outlier.shape = NA, width = 0.5, colour = COR$ink2, fill = COR$grid) +
+  geom_jitter(aes(colour = out), height = 0.15, size = 1, alpha = 0.7) +
+  scale_colour_manual(values = c(`FALSE` = COR$azul, `TRUE` = COR$laranja), guide = "none") +
+  facet_wrap(~var, scales = "free_x", ncol = 3) +
+  scale_x_continuous(labels = function(x) num(x), n.breaks = 4, expand = expansion(mult = 0.08)) +
+  labs(x = NULL, y = NULL) + theme(axis.text.y = element_blank(), panel.grid.major.y = element_blank())
+```
+
+```{r outliers-tab}
+ol_atr <- ol %>% filter(var == "Atraso de pagamento (dias)", out)
+otab <- tribble(
+  ~Variável, ~Registros, ~Critério, ~Classificação,
+  "Valor", paste0(val_out$id, " (", brl(val_out$valor, 1), ")"), "IQR e padrão do cliente", "Erro provável: 10x a mensalidade (1.450)",
+  "Atraso", paste0(pag_erro$id, " (", pag_erro$atraso_pag, " dias)"), "IQR e lógica", "Erro: pagamento antes da emissão (ano 2025)",
+  "Atraso", paste0(sum(ol_atr$x > 15), " títulos (", min(ol_atr$x[ol_atr$x > 0]), " a ", max(ol_atr$x), " dias)"), "IQR",
+    "Comportamento legítimo: clientes atrasadores recorrentes (seção 4.4)",
+  "Atraso", paste0(sum(ol_atr$x < 0 & ol_atr$x > -100), " títulos (", min(ol_atr$x[ol_atr$x > -100]), " a ", max(ol_atr$x[ol_atr$x < 0]), " dias)"), "IQR",
+    "Legítimo: títulos de dezembro pagos antecipadamente em novembro",
+  "Prazo", "nenhum", "IQR", "Sem outliers: prazo explicado pelo dia de vencimento",
+  "Títulos por cliente-mês", paste(nrow(df %>% count(cnpj, mes_venc) %>% filter(n > 1)), "combinações com 2 títulos"), "Padrão do cliente",
+    "Duplicidade (ver P01 e P02)",
+  "Saldo de parciais", paste(residuais$id, collapse = ", "), "Proporção paga",
+    "Saldo residual de 3% a 7%: provável retenção ou desconto")
+tab(otab, caption = "Outliers identificados e classificação", widths = c("2.4cm", "4.2cm", "2.6cm", "6.6cm"), font = 7.5)
+```
+
+\newpage
+
+# Pontos de alavanca (observações influentes)
+
+Pontos de alavanca são observações que, sozinhas ou em pequeno grupo, **movem muito um resultado**. Eles foram avaliados de três formas: em um modelo de regressão (alavanca estatística clássica), pela influência de cada registro nos indicadores e por cenários de correção.
+
+## Alavanca e influência em regressão
+
+Foi ajustado um modelo linear simples do atraso de pagamento em função do valor e do prazo (`atraso ~ valor + prazo`), com todos os títulos pagos. A **alavanca** (*hat value*) mede quão extremo é um registro nas variáveis explicativas. A **distância de Cook** mede quanto os coeficientes mudam se o registro for removido.
+
+```{r alavanca, fig.height=3, fig.cap="Alavanca x resíduo estudentizado: o tamanho do ponto é a distância de Cook; as linhas tracejadas são os limites usuais (2p/n e 3)"}
+pg <- df %>% filter(!is.na(atraso_pag), !is.na(prazo_dias))
+m1 <- lm(atraso_pag ~ valor + prazo_dias, data = pg)
+pg <- pg %>% mutate(hat = hatvalues(m1), rst = rstudent(m1), cook = cooks.distance(m1))
+p_ <- length(coef(m1)); lim_hat <- 2 * p_ / nrow(pg); lim_cook <- 4 / nrow(pg)
+top <- pg %>% arrange(desc(cook)) %>% head(4)
+ggplot(pg, aes(hat, rst)) +
+  geom_hline(yintercept = c(-3, 3), colour = COR$eixo, linetype = "dashed", linewidth = 0.4) +
+  geom_vline(xintercept = lim_hat, colour = COR$eixo, linetype = "dashed", linewidth = 0.4) +
+  geom_point(aes(size = cook, colour = cook > lim_cook), alpha = 0.7) +
+  geom_text_repel(data = top, aes(label = id), size = 2.6, colour = COR$ink, segment.colour = COR$eixo) +
+  scale_colour_manual(values = c(`FALSE` = COR$azul, `TRUE` = COR$laranja), labels = c("Cook abaixo de 4/n", "Cook acima de 4/n")) +
+  scale_size_continuous(range = c(0.8, 6), guide = "none") +
+  labs(x = "Alavanca (hat value)", y = "Resíduo estudentizado")
+```
+
+```{r alavanca-coef}
+m2 <- lm(atraso_pag ~ valor + prazo_dias, data = filter(pg, id != pag_erro$id))
+cf <- tibble(Termo = c("Intercepto", "Valor (por R$ 1.000)", "Prazo (por dia)"),
+             `Com todos` = c(coef(m1)[1], coef(m1)[2] * 1000, coef(m1)[3]),
+             `Sem o pagamento com erro de ano` = c(coef(m2)[1], coef(m2)[2] * 1000, coef(m2)[3])) %>%
+  mutate(across(-Termo, ~ num(.x, 0.01)))
+tab(cf, caption = paste0("Coeficientes do modelo com e sem o registro ", pag_erro$id, " (R² sem ele: ", num(summary(m2)$r.squared, 0.001), ")"), font = 8)
+```
+
+**Leitura:** **um único registro** (`r pag_erro$id`, com pagamento em 2025) concentra a maior distância de Cook (`r num(max(pg$cook), 0.01)`, contra um limite de `r num(lim_cook, 0.001)`) e muda os coeficientes do modelo. Os demais pontos influentes são os clientes atrasadores crônicos: são comportamento real, não erro. O R² próximo de zero confirma o que a correlação já mostrava: **valor e prazo não explicam o atraso. Quem explica é o cliente.**
+
+## Influência de cada registro nos indicadores
+
+Para cada linha, foi recalculado o indicador sem ela (*leave-one-out*). A tabela mostra os registros que mais movem a **taxa de inadimplência preliminar** (saldo vencido ÷ valor vencido) e o **atraso médio de pagamento**.
+
+```{r loo}
+taxa_f   <- function(d) calc(d)$taxa
+atraso_f <- function(d) mean(d$atraso_pag, na.rm = TRUE)
+t0 <- taxa_f(df); a0 <- atraso_f(df)
+loo <- map_dfr(seq_len(N), function(i) tibble(linha = df$linha[i], id = df$id[i], cliente = df$cliente_canon[i],
+                                              d_taxa = taxa_f(df[-i, ]) - t0, d_atr = atraso_f(df[-i, ]) - a0))
+top_loo <- bind_rows(loo %>% arrange(d_taxa) %>% head(6), loo %>% arrange(desc(abs(d_atr))) %>% head(3)) %>%
+  distinct(linha, .keep_all = TRUE) %>%
+  left_join(df %>% select(linha, valor, saldo, status), by = "linha") %>%
+  mutate(Motivo = case_when(id == val_out$id[1] ~ "Valor 10x (P04)",
+                            id %in% ids_relanc ~ "Relançamento (P02)",
+                            id %in% ids_dup ~ "Duplicado (P01)",
+                            id == pag_erro$id ~ "Erro de ano (P08)",
+                            saldo > 0.005 ~ "Saldo vencido alto (real)",
+                            TRUE ~ "Atraso de pagamento alto (real)")) %>%
+  transmute(Linha = linha, ID = id, Cliente = cliente, Saldo = brl(saldo, 1), Motivo,
+            `Efeito na taxa (p.p.)` = num(d_taxa * 100, 0.01), `Efeito no atraso médio (dias)` = num(d_atr, 0.01))
+tab(top_loo, caption = paste0("Registros mais influentes (taxa preliminar = ", pct(t0, 0.01), "; atraso médio = ", num(a0, 0.01), " dias)"),
+    widths = c("0.9cm", "1.3cm", "4cm", "1.7cm", "3cm", "2.2cm", "2.6cm"), font = 7)
+```
+
+Um único título (`r val_out$id[1]`) mexe na taxa mais do que qualquer outro registro. A remoção do pagamento com erro de ano sozinha muda o atraso médio em `r num(abs(loo$d_atr[loo$id == pag_erro$id]), 0.1)` dias.
+
+## Cenários de correção (simulação, não aplicada à base)
+
+Para dimensionar a alavanca de cada problema, as correções foram simuladas **de forma cumulativa**, sem alterar a base:
+
+```{r cenarios}
+d1 <- df %>% distinct(across(all_of(cols_orig)), .keep_all = TRUE)
+d2 <- d1 %>% filter(!id %in% ids_relanc)
+d3 <- d2 %>% mutate(valor = ifelse(id == val_out$id[1], valor_tip, valor), saldo = valor - coalesce(valor_pago, 0))
+d4 <- d3 %>% mutate(vencimento = if_else(is.na(vencimento),
+                                         make_date(year(emissao %m+% months(1)), month(emissao %m+% months(1)), dia_tip), vencimento))
+cen <- bind_rows(calc(df) %>% mutate(`Cenário` = "0. Base bruta"),
+                 calc(d1) %>% mutate(`Cenário` = "1. Remove linhas idênticas (P01)"),
+                 calc(d2) %>% mutate(`Cenário` = "2. Remove relançamentos (P02)"),
+                 calc(d3) %>% mutate(`Cenário` = "3. Corrige valor 10x (P04)"),
+                 calc(d4) %>% mutate(`Cenário` = "4. Reconstrói vencimentos (P05)"))
+status_view <- df %>% filter(status != "Pago", !is.na(vencimento), vencimento < DATA_REF) %>%
+  summarise(s = sum(ifelse(status == "Em aberto", valor, saldo)))
+cen_t <- cen %>% transmute(`Cenário`, `Títulos vencidos` = titulos_vencidos, `Saldo vencido` = brl(saldo_vencido, 1),
+                           `Valor já vencido` = brl(valor_vencido, 1), `Taxa` = pct(taxa, 0.01))
+tab(cen_t, caption = "Efeito cumulativo das correções sobre o indicador preliminar", widths = c("5.4cm", NA, NA, NA, NA), font = 7.5)
+```
+
+- **Remover duplicidades e corrigir o valor 10x** reduz o saldo vencido de `r brl(cen$saldo_vencido[1], 1)` para `r brl(cen$saldo_vencido[4], 1)` (`r pct(1 - cen$saldo_vencido[4] / cen$saldo_vencido[1])` a menos).
+- **Reconstruir os vencimentos** puxa no sentido contrário, porque dois títulos em aberto passam a contar como vencidos.
+- **Pela visão do status** (somando o valor cheio de tudo que está "Em aberto" e já venceu, e não o saldo), o número seria `r brl(status_view$s, 1)`: mais um sinal de que o status não deve ser usado para calcular.
+
+## Concentração (alavanca de negócio)
+
+```{r pareto, fig.height=3.3, fig.cap="Saldo vencido por cliente na base bruta, com a participação acumulada no rótulo"}
+pr <- df %>% filter(situacao_ref == "Vencido com saldo") %>% group_by(cliente_canon) %>%
+  summarise(s = sum(saldo), n = n(), .groups = "drop") %>% arrange(desc(s)) %>%
+  mutate(acum = cumsum(s) / sum(s), rot = paste0(brl(s, 1), "  (", pct(acum, 1), ")"))
+ggplot(pr, aes(s, fct_reorder(cliente_canon, s))) +
+  geom_col(fill = COR$critico, width = 0.7) +
+  geom_text(aes(label = rot), hjust = -0.05, size = 2.4, colour = COR$ink2) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.35)), labels = function(x) brl(x, 1)) +
+  labs(x = "Saldo vencido (base bruta)", y = NULL) +
+  theme(axis.text.y = element_text(size = 7), panel.grid.major.y = element_blank(),
+        panel.grid.major.x = element_line(colour = COR$grid, linewidth = 0.3))
+```
+
+**`r sum(pr$acum <= 0.5) + 1` clientes concentram metade do saldo vencido** e `r nrow(pr)` clientes têm algum saldo vencido. O maior, `r pr$cliente_canon[1]`, soma `r brl(pr$s[1], 1)` em `r pr$n[1]` títulos seguidos sem pagamento. Atenção: parte dessa concentração é artificial. `r cad$cliente[cad$n_valores > 1]` aparece no topo por causa do valor 10x e das duplicidades.
+
+\newpage
+
+# Conclusões e próximos passos
+
+**O que a base é:** uma carteira recorrente e bem estruturada. Os clientes têm mensalidade, dia de vencimento e responsável fixos, e a emissão é mensal e sequencial. Essa regularidade é a maior aliada da limpeza, porque qualquer desvio do padrão do cliente é suspeito.
+
+**O que a base não é:** confiável para cálculo direto. Os três problemas que mais distorcem a inadimplência são as **duplicidades** (P01 e P02), o **status desatualizado** (P03) e o **valor 10x** (P04). Todos são do tipo que a Task 2 descreve: controle manual e planilha paralela.
+
+**Ordem da limpeza (revisada depois de uma auditoria desta análise):**
+
+1. Padronizar os tipos: converter valores (dois padrões de texto) e datas (três padrões), tirar espaços extras dos textos e validar que nenhuma célula preenchida virou vazio.
+2. Corrigir o CNPJ inválido **antes** de qualquer agrupamento por cliente.
+3. Remover as linhas idênticas e os relançamentos usando a NF como chave, **só se todos os campos de negócio coincidirem**, e manter o menor ID. Cada exclusão vai para uma aba própria, com o motivo.
+4. Criar o nome canônico por CNPJ (a grafia mais frequente, já sem espaços extras).
+5. Calcular o padrão de cada cliente (mensalidade e dia de vencimento) **na base já deduplicada**, para que o próprio erro não contamine a referência.
+6. Corrigir o valor 10x e a data de pagamento de 2025, guardando o valor original em outra coluna.
+7. Reconstruir os vencimentos vazios pela regra do dia do cliente, com uma marcação indicando que foram imputados.
+8. **Ignorar o Status no cálculo** e derivar a situação de cada título por valores e datas. Manter o status original e marcar as divergências.
+9. Manter como saldo em aberto os parciais com 90% ou mais pago (regra do enunciado), mas marcá-los para análise de sensibilidade.
+10. Calcular dias de atraso e faixas de aging com referência em 30/11/2026.
+11. Validar o resultado com checagens automáticas: uma linha por NF, NFs contíguas, soma reconciliada, um padrão por cliente.
+
+A limpeza está implementada em `limpeza/01_limpeza.R`.
+
+**Perguntas para enviar por e-mail até 22/12:**
+
+- Os títulos com a mesma NF e IDs diferentes (`r paste(ids_relanc, collapse = ", ")`) são duplicados?
+- O saldo de 3% a 7% em `r paste(residuais$id, collapse = ", ")` é retenção de impostos ou desconto, ou é um valor devido de fato?
+- O valor de `r brl(val_out$valor[1], 1)` em `r val_out$id[1]` está correto?
+- Para medir o atraso, a "Data Pagamento" deve ser tratada como a data do pagamento?
+
+# Apêndice: reprodutibilidade {-}
+
+- `00_leitura.R`: leitura bruta (`col_types = "list"`), detecção do formato de cada célula, conversão de tipos sem remover registros, variáveis derivadas e validação de CNPJ.
+- `EDA_Contas_a_Receber.Rmd`: este relatório (R Markdown, compilado com XeLaTeX).
+- Pacotes: `r paste(c("readxl", "dplyr", "tidyr", "stringr", "lubridate", "purrr", "ggplot2", "patchwork", "ggrepel", "kableExtra"), collapse = ", ")`. Versão do R: `r R.version.string`.
+- Para gerar novamente: `rmarkdown::render("EDA_Contas_a_Receber.Rmd")` na pasta `analise_exploratoria`.

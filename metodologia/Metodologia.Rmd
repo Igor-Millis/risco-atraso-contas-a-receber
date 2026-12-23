@@ -1,0 +1,643 @@
+---
+title: "Metodologia: como cada número foi calculado"
+subtitle: "Painel de inadimplência e classificador de risco de atraso · Case Estágio Financeiro: Dados e Automações"
+date: "Data de referência dos cálculos: 30/11/2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    toc: true
+    toc_depth: 2
+    number_sections: true
+    fig_caption: true
+geometry: margin=2.2cm
+mainfont: Calibri
+fontsize: 10pt
+lang: pt-BR
+linkcolor: blue
+header-includes:
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \usepackage[font=small,labelfont=bf]{caption}
+  - \usepackage{booktabs}
+  - \usepackage{amsmath}
+  - \setlength{\parskip}{4pt}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.align = "center", fig.width = 7, fig.height = 2.6,
+                      out.width = "100%", dpi = 300, dev = "cairo_pdf", fig.pos = "H")
+suppressPackageStartupMessages({
+  library(dplyr); library(ggplot2); library(kableExtra); library(scales); library(jsonlite); library(readxl)
+})
+
+N   <- fromJSON("numeros.json")                                                   # contas do painel
+M   <- fromJSON("../classificador_risco/model/artifacts/metadata.json")            # treino do modelo
+XLS <- "../limpeza/base_limpa.xlsx"                                                # log da limpeza
+
+COR <- list(laranja = "#D9661F", escuro = "#8F3F14", cinza = "#B5B3B8", ink = "#333137",
+            ink2 = "#5C5A61", grid = "#EBEAEB")
+theme_set(theme_minimal(base_size = 9) +
+  theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(),
+        panel.grid.major.y = element_line(colour = COR$grid, linewidth = 0.3),
+        axis.text = element_text(colour = COR$ink2), axis.title = element_text(colour = COR$ink2, size = 8.5),
+        plot.title = element_text(colour = COR$ink, face = "bold", size = 10),
+        plot.subtitle = element_text(colour = COR$ink2, size = 8.5), plot.title.position = "plot",
+        legend.position = "top", legend.justification = "left", legend.title = element_blank()))
+
+pct  <- function(x, acc = 1) percent(x, accuracy = acc, big.mark = ".", decimal.mark = ",")
+num  <- function(x, acc = 1) number(x, accuracy = acc, big.mark = ".", decimal.mark = ",")
+brl  <- function(x, acc = 1) number(x, accuracy = acc, big.mark = ".", decimal.mark = ",", prefix = "R$ ")
+brlk <- function(x) paste0("R$ ", number(x / 1000, accuracy = 0.1, decimal.mark = ","), " mil")
+dtb  <- function(x) format(as.Date(x), "%d/%m/%Y")
+brlm <- function(x, acc = 1) paste0("\\text{R\\$ ", num(x, acc), "}")   # R$ dentro de fórmula
+m    <- function(s) gsub("%", "\\%", gsub(",", "{,}", s, fixed = TRUE), fixed = TRUE)  # número dentro de fórmula
+dec  <- function(x, acc = 0.001) number(x, accuracy = acc, decimal.mark = ",")
+
+tab <- function(d, caption = NULL, widths = NULL, font = 8, align = NULL) {
+  if (!is.null(caption)) caption <- gsub("%", "\\%", caption, fixed = TRUE)
+  k <- kbl(d, booktabs = TRUE, caption = caption, align = align, linesep = "", format = "latex",
+           escape = TRUE) %>%
+    kable_styling(latex_options = c("striped", "HOLD_position"), font_size = font,
+                  stripe_color = "gray!8", full_width = FALSE)
+  if (!is.null(widths)) for (i in seq_along(widths)) if (!is.na(widths[i])) k <- column_spec(k, i, width = widths[i])
+  k
+}
+
+K  <- N$kpis; B <- N$base; MD <- N$mesmos_dias; RC <- N$recorrencia; RV <- N$recuperacao
+G  <- N$grace_days; L <- N$loss_days
+```
+
+# Como ler este documento
+
+Este documento explica, conta por conta, de onde sai cada número do painel de inadimplência e do
+classificador de risco: as premissas, as fórmulas e as decisões que tomei no caminho, inclusive as
+que eu revi.
+
+**Nenhum número aqui foi digitado à mão.** O script `metodologia/exportar_numeros.py` chama as mesmas
+funções que o app usa (`classificador_risco/webapp/painel.py`) sobre a mesma carteira que a API serve,
+e grava tudo em `numeros.json`. Os números do modelo vêm do `metadata.json` gerado no treino, e os da
+limpeza vêm do log da planilha `limpeza/base_limpa.xlsx`. Se a base mudar, basta rodar o script e
+gerar este PDF de novo.
+
+Notação usada nas fórmulas:
+
+| Símbolo | Significado |
+|----|----------------|
+| $i$ | um título (uma fatura de um cliente em um mês) |
+| $V_i$ | valor do título |
+| $P_i$ | valor pago |
+| $v_i$ | data de vencimento |
+| $p_i$ | data do pagamento (vazia se não houve pagamento) |
+| $R$ | data de referência, `r dtb(N$data_referencia)` |
+| $\mathbb{1}[\cdot]$ | indicadora: vale 1 se a condição é verdadeira e 0 se não é |
+
+# A base e as premissas
+
+## O que é a base
+
+A base limpa tem **`r B$titulos` títulos de `r B$clientes` clientes**, com vencimentos de
+`r dtb(B$primeiro_vencimento)` a `r dtb(B$ultimo_vencimento)`, em duas carteiras de cobrança
+(`r paste(B$responsaveis, collapse = " e ")`). Cada cliente paga uma mensalidade fixa, com um dia de
+vencimento fixo no mês seguinte ao da emissão, e cada cliente tem um só responsável. Isso foi
+verificado na limpeza, e a limpeza para com erro se deixar de valer.
+
+Tudo é calculado **como se hoje fosse `r dtb(N$data_referencia)`**. Os títulos de dezembro existem na base, mas
+ainda não venceram: o painel trata esses títulos como "a vencer" e o classificador estima o risco deles.
+
+## Limpeza (resumo)
+
+A limpeza foi feita em R (`limpeza/01_limpeza.R`). Nenhuma linha some sem registro: cada exclusão vai
+para a aba *Excluidos* e cada célula alterada vai para a aba *Log_Alteracoes* da planilha final. As
+regras detectam o problema pelo padrão dos dados, não por uma lista de IDs.
+
+```{r limpeza}
+lg  <- read_excel(XLS, sheet = "Log_Alteracoes")
+exc <- read_excel(XLS, sheet = "Excluidos")
+vl  <- read_excel(XLS, sheet = "Validacoes")
+cnt <- function(p) sum(grepl(p, lg[[ncol(lg)]], fixed = TRUE))
+ex  <- function(p) sum(exc[[which(grepl("^Problema", names(exc)))]] == p)
+lim <- tibble::tribble(
+  ~Problema, ~Regra, ~Linhas,
+  "Linhas duplicadas", "Mesmo ID e mesmos dados: fica a primeira ocorrência", ex("P01"),
+  "Relançamentos", "Mesma NF com outro ID e todos os dados iguais: fica o menor ID", ex("P02"),
+  "Datas e valores em texto", "Conversão de formatos como 30.06.2026 e 'R$ 9.800,00'", cnt("P11/P12"),
+  "Nome do cliente", "Grafia mais frequente do CNPJ, sem espaços extras", cnt("P10"),
+  "CNPJ inválido", "Dígito verificador errado: troca pelo CNPJ do mesmo cliente com 1 dígito de diferença", cnt("P09"),
+  "Valor 10 vezes maior", "Valor exatamente 10x (ou 1/10) a mensalidade do cliente: volta para a mensalidade", cnt("P04"),
+  "Pagamento antes da emissão", "Ano trocado: soma 1 ano se a data ficar plausível", cnt("P08"),
+  "Vencimento vazio", "Dia de vencimento do cliente, no mês seguinte à emissão", cnt("P05"))
+tab(lim, "Correções da limpeza (linhas removidas ou células alteradas)", widths = c("3.2cm", "10.5cm", "1.4cm"),
+    align = c("l", "l", "r"))
+```
+
+No fim, o script roda `r nrow(vl)` validações e para se alguma falhar. Entre elas: uma linha por nota
+fiscal, CNPJs válidos, um único valor, dia de vencimento e responsável por cliente, nenhum pagamento
+antes da emissão ou depois de `r dtb(N$data_referencia)`, e a soma dos valores reconciliando com a base
+original menos as exclusões e as correções. Todas passaram.
+
+## Definições
+
+**Saldo.** É a regra do enunciado: o título pago em parte continua com saldo.
+$$S_i = V_i - P_i$$
+
+**Tipo de pagamento.** *Sem pagamento* se $P_i = 0$; *parcial* se $P_i > 0$ e $S_i > 0$; *integral* se $S_i = 0$.
+Na base: `r B$tipo_pagamento[["Integral"]]` integrais, `r B$tipo_pagamento[["Parcial"]]` parciais e
+`r B$tipo_pagamento[["Sem pagamento"]]` sem pagamento.
+
+**Situação.** É calculada pelo saldo, e não copiada da planilha (ver a seção 2.4).
+$$\text{situação}_i = \begin{cases} \text{quitado} & \text{se } S_i = 0 \\ \text{a vencer} & \text{se } S_i > 0 \text{ e } v_i \ge R \\ \text{vencido} & \text{se } S_i > 0 \text{ e } v_i < R \end{cases}$$
+
+**Dias vencido** (só para os vencidos): $d_i = R - v_i$. As faixas de aging são 1–15, 16–30, 31–60, 61–90 e
+mais de 90 dias.
+
+**Atraso grave.** É o título que **não foi quitado integralmente até `r G` dias depois do vencimento**.
+Só dá para saber isso quando a janela de `r G` dias já fechou na data de referência ($v_i + `r G` \le R$).
+$$A_i = 1 - \mathbb{1}\big[\,\text{pagamento integral e } p_i \le v_i + `r G`\,\big], \qquad \text{definido só se } v_i + `r G` \le R$$
+Um título pago em parte conta como atraso grave, porque não foi quitado. A seção 4 explica por que `r G` dias.
+
+## O status da planilha não foi usado
+
+A planilha traz uma coluna de status digitada. Comparei essa coluna com a situação recalculada pelo saldo:
+
+```{r status}
+st <- N$status$tabela
+d <- tibble::tibble(`Status na planilha` = names(st),
+                    Quitado = sapply(st, `[[`, "Quitado"), Vencido = sapply(st, `[[`, "Vencido"),
+                    `A vencer` = sapply(st, `[[`, "A vencer"))
+tab(d, "Status digitado x situação calculada pelo saldo", align = c("l", "r", "r", "r"))
+```
+
+`r N$status$divergentes` títulos marcados como "Em aberto" estavam pagos por inteiro
+(`r brl(N$status$valor_divergente)`). Se o painel usasse o status digitado, o saldo vencido sairia
+inflado. Por isso todo o painel usa a situação calculada, e o status digitado fica só para auditoria.
+
+# Os indicadores do topo
+
+Seja $\mathcal{V} = \{ i : v_i < R \text{ e } S_i > 0 \}$ o conjunto dos títulos vencidos.
+
+**Saldo vencido.**
+$$\textstyle \text{SV} = \sum_{i \in \mathcal{V}} S_i = `r brlm(K$saldo_vencido, 0.01)` \quad (`r K$titulos_vencidos` \text{ títulos de } `r K$clientes_inadimplentes` \text{ clientes})$$
+
+**Taxa de inadimplência.** É o saldo vencido dividido pelo valor de **tudo o que já venceu** desde
+o início da base, pago ou não.
+$$\text{TI} = \frac{\text{SV}}{\sum_{i:\, v_i < R} V_i} = \frac{`r num(K$saldo_vencido)`}{`r num(K$carteira_vencida)`} = `r m(pct(K$taxa_inadimplencia, 0.1))`$$
+Escolhi esse denominador porque o numerador é um estoque acumulado desde junho: comparar com o
+valor que venceu no mesmo período mantém as duas pontas na mesma base. O denominador não inclui o
+que ainda vai vencer, porque um título de dezembro não tem como estar inadimplente em 30/11.
+
+**Vencido há mais de `r L` dias:** $\sum_{i \in \mathcal{V},\, d_i > `r L`} S_i = `r brlm(K$saldo_risco_perda)`$.
+É onde está o risco de perda (seção 7).
+
+**Atraso médio ponderado pelo saldo.** É ponderado para que um título grande e antigo pese mais que
+um pequeno e recente.
+$$\bar d = \frac{\sum_{i \in \mathcal{V}} d_i\, S_i}{\sum_{i \in \mathcal{V}} S_i} = `r num(K$atraso_medio_ponderado)` \text{ dias}$$
+
+**A vencer em dezembro:** a soma do saldo dos títulos com $v_i \ge R$, que dá `r brl(K$saldo_a_vencer)` em
+`r K$titulos_a_vencer` títulos.
+
+# Por que atraso grave é mais de `r G` dias
+
+O case não define a partir de quando um atraso é grave. Escolhi `r G` dias por três motivos.
+
+**1. Atraso de poucos dias não é inadimplência.** Entre os `r N$atraso_quitados$n` títulos quitados
+integralmente, o atraso no pagamento se distribui assim:
+
+```{r atrasos}
+f <- N$atraso_quitados$faixas
+d <- tibble::tibble(`Pagamento em relação ao vencimento` = names(f), `Títulos` = unlist(f),
+                    `% dos quitados` = pct(unlist(f) / N$atraso_quitados$n))
+tab(d, "Atraso dos títulos quitados", align = c("l", "r", "r"))
+```
+
+Metade dos títulos quitados foi paga com algum atraso, e a maior parte disso ficou em 1 a 5 dias, o que parece
+coisa de operação: compensação do boleto, fim de semana, aprovação interna do cliente. Entre 6 e 15
+dias quase ninguém paga. Depois dos 15 dias aparece um segundo grupo, que a análise exploratória
+mostrou pagar perto do vencimento do boleto seguinte. É o cliente que "rola" a conta. O corte de
+`r G` dias separa esses dois grupos.
+
+**2. As conclusões não dependem do número exato.** Refiz as contas com outros cortes:
+
+```{r sens}
+s <- N$sensibilidade_corte
+d <- tibble::tibble(Corte = paste(s$corte, "dias"), `Títulos com janela fechada` = s$titulos,
+                    `Em atraso` = pct(s$taxa), `Clientes recorrentes` = s$recorrentes,
+                    `Atrasos que vêm deles` = pct(s$pct_recorrentes),
+                    `Títulos de novembro avaliáveis` = s$titulos_novembro)
+tab(d, "Sensibilidade ao corte do atraso grave", align = c("l", rep("r", 5))) %>%
+  row_spec(which(s$corte == G), bold = TRUE)
+```
+
+De 5 a 15 dias, aparecem os mesmos 14 clientes recorrentes, com cerca de 89% dos atrasos. Com `r G`,
+fico no lado mais conservador dessa faixa sem mudar a história.
+
+**3. Um corte maior apagaria novembro.** A base termina em `r dtb(N$data_referencia)`. Com 30 dias,
+nenhum título de novembro teria a janela fechada. O painel não conseguiria dizer nada sobre o mês
+mais recente, e o modelo perderia o mês que uso como teste.
+
+Se a empresa tiver um prazo interno (por exemplo, o dia em que negativa ou suspende o cliente),
+basta trocar `grace_days` em `model/config.yaml` e `GRACE_DAYS` em `painel.py`. Todo o resto se
+recalcula.
+
+# Conclusão 1: o atraso quase dobrou em novembro
+
+## Saldo vencido no fim de cada mês
+
+O painel mostra quanto estava vencido e em aberto no fim de cada mês, como uma foto tirada naquele
+dia. A base não guarda essas fotos, então reconstruí cada uma a partir das datas de vencimento e de
+pagamento. Para cada fim de mês $t$ (o último ponto é a própria data de referência):
+$$\text{SV}(t) = \sum_{i:\, v_i < t} \max\!\Big(0,\; V_i - P_i\,\mathbb{1}[\,p_i \le t\,]\Big)$$
+Ou seja: tudo o que já tinha vencido em $t$, menos o que já tinha sido pago até $t$. Há uma
+premissa aqui. A base tem uma só data de pagamento por título, então um pagamento parcial entra
+inteiro nessa data. A foto de 30/11 bate exatamente com o saldo vencido do topo do painel, e um
+teste automático confere isso.
+
+```{r estoque, fig.height=2.3}
+e <- N$estoque
+e$rotulo <- factor(e$rotulo, levels = e$rotulo)
+ggplot(e, aes(rotulo, saldo_vencido)) +
+  geom_col(aes(fill = seq_along(rotulo) == nrow(e)), width = 0.6) +
+  geom_text(aes(label = brlk(saldo_vencido)), vjust = -0.4, size = 2.6, colour = COR$ink) +
+  scale_fill_manual(values = c(`TRUE` = COR$laranja, `FALSE` = COR$cinza), guide = "none") +
+  scale_y_continuous(labels = NULL, expand = expansion(c(0, 0.15))) +
+  labs(x = NULL, y = NULL, title = "Saldo vencido em aberto no fim de cada mês")
+```
+
+O saldo subiu todo mês desde julho e chegou a `r pct(tail(e$taxa, 1), 0.1)` de tudo o que já tinha
+vencido. Junho parte de um número pequeno por ser o primeiro mês da base: ainda havia pouca coisa
+vencida.
+
+## Taxa de atraso grave por mês, comparando os mesmos dias
+
+A segunda leitura é a taxa de atraso grave por mês de vencimento. Aqui há uma armadilha. Em 30/11, só
+os títulos de novembro que venceram até o dia `r MD$dia_corte` tiveram a janela de `r G` dias fechada.
+E o dia de vencimento é fixo para cada cliente. Nos meses de junho a outubro:
+
+* quem vence **de 1 a `r MD$dia_corte`** teve `r pct(N$comparacao_ingenua$dias_1_corte_taxa_titulos)` de atraso grave
+  (`r N$comparacao_ingenua$dias_1_corte_n` títulos);
+* quem vence **depois do dia `r MD$dia_corte`** teve `r pct(N$comparacao_ingenua$dias_depois_corte_taxa_titulos)`
+  (`r N$comparacao_ingenua$dias_depois_corte_n` títulos).
+
+A primeira versão do painel comparava o pedaço de novembro (`r pct(N$comparacao_ingenua$nov_taxa_titulos)`
+dos títulos) com os meses inteiros (`r pct(N$comparacao_ingenua$meses_inteiros_taxa_titulos)`). Isso
+punha clientes mais arriscados de um lado e a carteira toda do outro, e exagerava a alta. Na versão
+atual, **todo mês entra só com os vencimentos de 1 a `r MD$dia_corte`**:
+$$\text{taxa}_m = \frac{\sum_{i \in m,\ \text{dia}(v_i) \le `r MD$dia_corte`} A_i\, V_i}{\sum_{i \in m,\ \text{dia}(v_i) \le `r MD$dia_corte`} V_i}$$
+O dia de corte é calculado, e não fixo: é o maior dia de vencimento do último mês que já fechou a janela.
+
+```{r mesmosdias}
+t1 <- MD$tabela
+d <- tibble::tibble(`Mês` = t1$rotulo, `Títulos` = t1$titulos, `Em atraso grave` = t1$atrasos,
+                    `Valor` = brl(t1$valor), `Valor em atraso grave` = brl(t1$valor_grave),
+                    `% do valor` = pct(t1$taxa_valor), `% dos títulos` = pct(t1$taxa_titulos))
+tab(d, paste0("Atraso grave por mês, vencimentos de 1 a ", MD$dia_corte), align = c("l", rep("r", 6))) %>%
+  row_spec(nrow(d), bold = TRUE)
+```
+
+A base de comparação é a soma de junho a outubro, e não a média das taxas mensais, para que cada
+real pese igual:
+$$\text{base} = \frac{\sum_{\text{jun..out}} \text{valor em atraso grave}}{\sum_{\text{jun..out}} \text{valor}} = `r m(pct(MD$base_taxa_valor))` \qquad\text{contra}\qquad `r m(pct(tail(t1$taxa_valor, 1)))` \text{ em novembro}$$
+A razão é de `r dec(tail(t1$taxa_valor, 1) / MD$base_taxa_valor, 0.01)` vezes. O título do card
+muda sozinho conforme essa razão: "dobrou" a partir de 2,0, "quase dobrou" a partir de 1,8, "subiu"
+a partir de 1,2, "caiu" até 0,8 e "ficou estável" no meio.
+
+**Quanta confiança dá para ter.** Em número de títulos, novembro teve `r MD$nov_atrasos` atrasos em
+`r MD$nov_titulos`, contra `r MD$base_atrasos` em `r MD$base_titulos` antes (`r pct(MD$base_taxa_titulos)`).
+Se a taxa de novembro fosse a mesma dos meses anteriores, a chance de ver `r MD$nov_atrasos` ou mais
+atrasos em `r MD$nov_titulos` títulos seria de `r dec(MD$p_binomial, 0.01)` (teste binomial
+unilateral; pelo teste exato de Fisher, `r dec(MD$p_fisher, 0.01)`). É um sinal forte, mas no limite
+do que se chama de significativo, e com poucos títulos. Por isso o painel diz que é um sinal a
+acompanhar em dezembro, e não uma tendência confirmada. O saldo vencido crescendo todo mês
+(seção 5.1) é a evidência mais firme de que a situação piora.
+
+# Conclusão 2: o atraso é hábito de poucos clientes
+
+Para cada cliente, contei quantos títulos já fecharam a janela de `r G` dias e quantos viraram atraso
+grave. **Cliente recorrente** é quem tem dois atrasos graves ou mais. Um atraso isolado pode ser
+acidente; dois já são um padrão. Cada cliente teve de `r RC$titulos_por_cliente_min` a
+`r RC$titulos_por_cliente_max` títulos avaliáveis.
+
+```{r dist}
+dd <- RC$distribuicao
+d <- tibble::tibble(`Atrasos graves do cliente` = names(dd), Clientes = unlist(dd))
+tab(d, "Clientes pelo número de atrasos graves", align = c("l", "r"))
+```
+
+$$\text{participação} = \frac{\text{atrasos graves dos recorrentes}}{\text{todos os atrasos graves}} = \frac{`r RC$atrasos_recorrentes`}{`r RC$atrasos_total`} = `r m(pct(RC$atrasos_recorrentes / RC$atrasos_total))`$$
+
+Os `r RC$recorrentes` recorrentes carregam `r brl(RC$saldo_recorrentes)` dos `r brl(RC$saldo_total)`
+vencidos hoje (`r pct(RC$saldo_recorrentes / RC$saldo_total)`), e `r RC$nunca` clientes nunca passaram
+de `r G` dias. A conta é por número de atrasos, e não por valor, porque a pergunta é de
+comportamento: quem atrasa de novo.
+
+**Concentração em reais.** Ordenando os clientes pelo saldo vencido de hoje, a participação de cada um
+é o saldo dele dividido pelo saldo vencido total:
+
+```{r conc}
+ct <- N$concentracao$top
+d <- tibble::tibble(Cliente = ct$cliente, `Saldo vencido` = brl(ct$saldo), `% do saldo` = pct(ct$pct, 0.1),
+                    `% acumulado` = pct(ct$pct_acumulado, 0.1))
+tab(d, paste0("Os 5 maiores saldos vencidos (", N$concentracao$clientes_com_saldo,
+              " clientes têm algum saldo vencido)"), align = c("l", "r", "r", "r"))
+```
+
+**Por responsável.** As mesmas contas, separadas por carteira:
+
+```{r resp}
+r <- N$responsaveis
+d <- tibble::tibble(`Responsável` = r$responsavel, Clientes = r$clientes, Recorrentes = r$clientes_recorrentes,
+                    `Saldo vencido` = brl(r$saldo_vencido), `% do saldo vencido` = pct(r$pct_saldo_vencido),
+                    `Taxa de inadimplência` = pct(r$taxa, 0.1), `Taxa de atraso grave` = pct(r$taxa_atraso_grave, 0.1))
+tab(d, "Por responsável", align = c("l", rep("r", 6)))
+```
+
+Aqui há um cuidado: cada cliente tem um só responsável, então os dados não separam o efeito da
+cobrança do efeito da carteira. Uma carteira pior pode ter caído com quem cobra melhor, e o
+contrário também. O painel mostra a diferença, mas não a atribui a ninguém.
+
+# Conclusão 3: quase todo atraso vira caixa, um mês depois
+
+A pergunta é se o atraso grave vira perda ou só demora. Para responder sem viés, olhei só os atrasos
+graves que já tiveram **pelo menos `r L` dias** para serem pagos, ou seja, $A_i = 1$ e
+$v_i + `r L` \le R$. Isso pega os vencimentos de `r dtb(RV$primeiro)` a `r dtb(RV$ultimo)`. Um atraso de
+novembro ainda não teve tempo de ser pago e puxaria a taxa para baixo sem motivo.
+
+$$\text{recuperado} = \frac{\sum (V_i - S_i)}{\sum V_i} = \frac{`r m(num(RV$recebido, 0.01))`}{`r m(num(RV$valor, 0.01))`} = `r m(pct(RV$pct_recebido, 0.1))`$$
+
+* `r RV$quitados` dos `r RV$titulos` títulos foram quitados por inteiro, e os outros tiveram pagamento
+  parcial ou nenhum.
+* Entre os que tiveram algum pagamento, o atraso mediano foi de **`r num(RV$dias_mediana)` dias** depois do
+  vencimento. Usei a mediana, e não a média, porque poucos atrasos muito longos puxariam a média.
+
+O que não voltou está concentrado no saldo vencido há mais de `r L` dias:
+`r brl(RV$saldo_risco_perda)` em `r RV$titulos_risco_perda` títulos. Na base, nenhum título quitado foi
+pago com mais de `r L` dias de atraso. Passar desse ponto é sair do padrão de "paga atrasado", e por
+isso uso esse corte como risco de perda e sugiro olhar para ele na provisão.
+
+```{r aging}
+a <- N$aging
+d <- tibble::tibble(Faixa = a$faixa, `Títulos` = a$titulos, Clientes = a$clientes,
+                    `Saldo vencido` = brl(a$saldo), `% do saldo` = pct(a$pct_saldo))
+tab(d, "Saldo vencido por tempo de atraso (aging) em 30/11", align = c("l", rep("r", 4)))
+```
+
+**Pagamentos parciais.** `r N$parciais$titulos` títulos (`r brl(N$parciais$valor)`) foram pagos só em
+parte (`r brl(N$parciais$pago)`). Pela regra do saldo, os `r brl(N$parciais$saldo)` que faltam seguem
+vencidos e entram em todas as contas acima. Na recuperação, entra como recebido só o que foi pago de fato.
+
+# O classificador de risco
+
+## O problema
+
+Para cada título, o modelo estima a **probabilidade de atraso grave**: a chance de o título não ser
+quitado até `r G` dias depois do vencimento. A previsão é feita
+**`r M$target$lead_days` dias antes do vencimento**, quando a cobrança ainda pode agir com lembrete ou
+contato preventivo. Por isso cada título é visto como estava nesse dia, $t_i = v_i - `r M$target$lead_days`$.
+
+Só entram no treino os títulos com desfecho conhecido ($v_i + `r G` \le R$):
+`r M$dataset$labeled` de `r M$dataset$titles`, com `r pct(M$dataset$positive_rate, 0.1)` de atrasos graves.
+
+## As variáveis: só o histórico conhecido no dia da previsão
+
+A análise exploratória mostrou que quase todo atraso longo vem de quem já atrasou antes. Por isso
+as variáveis descrevem o **histórico do cliente** como ele estava no dia $t_i$. Para cada título
+anterior $j$ do mesmo cliente com $v_j < t_i$:
+$$\text{atraso}_j = \begin{cases} \max(0,\ p_j - v_j) & \text{se pago até } t_i \\ t_i - v_j & \text{se ainda não pago em } t_i \text{ (atraso correndo)} \end{cases} \qquad \text{saldo}_j = \begin{cases} V_j - P_j & \text{se pago até } t_i \\ V_j & \text{se não} \end{cases}$$
+
+| Variável | Conta |
+|--------|------------|
+| Títulos anteriores | número de títulos $j$ (vira só a marca "sem histórico" quando é zero) |
+| % de títulos pagos com atraso | fração dos $j$ com atraso maior que zero |
+| Maior atraso (dias) | $\max_j \text{atraso}_j$ |
+| Atraso do último título | atraso do $j$ mais recente |
+| Títulos vencidos em aberto | número de $j$ com saldo maior que zero |
+| Saldo vencido em aberto | soma do saldo dos $j$ em aberto |
+| Valor do título | $V_i$ (conhecido na emissão) |
+| Dia do vencimento | dia do mês de $v_i$ (conhecido na emissão) |
+
+**Nenhum pagamento posterior a $t_i$ entra.** Um título pago depois do dia da previsão aparece como
+ainda em aberto, exatamente como a cobrança veria naquele dia. Sem esse cuidado, o modelo "veria o
+futuro" e a validação sairia otimista.
+
+**Pré-processamento.** Valor e saldo têm cauda longa, então passam por $\log(1+x)$ e depois são
+padronizados. As outras variáveis são só padronizadas: $z = (x - \bar x)/s$, com média e desvio
+calculados apenas no treino. Cliente novo tem todas as variáveis de histórico iguais a zero, o que
+não quer dizer "bom pagador". Por isso o número de títulos anteriores vira uma marca 0/1 de
+"sem histórico", e o modelo aprende um peso próprio para ela.
+
+Testei e retirei duas variáveis. A primeira foi o número de títulos anteriores como número: como a
+inadimplência subiu mês a mês, ele virava um relógio disfarçado e inflava as probabilidades. A
+segunda foi o atraso médio, que repetia o maior atraso e o % de atrasos. Nos dois casos a AUC fora
+do tempo ficou igual e a calibração piorou.
+
+## Modelos comparados
+
+* **Regra simples**, o que um analista faria sem modelo:
+  $\text{score} = \text{\% de títulos com atraso} + \text{títulos vencidos em aberto}$. Serve de régua: o
+  modelo só se justifica se for melhor que ela.
+* **Regressão logística** com regularização L2 ($C = 0{,}5$):
+  $$\hat p_i = \frac{1}{1 + e^{-(\beta_0 + \beta^\top z_i)}}$$
+* **Gradient boosting** em árvores (`HistGradientBoosting`), bem regularizado: 150 árvores de até 8
+  folhas, no mínimo 10 títulos por folha e taxa de aprendizado de 0,05.
+
+Não usei pesos de classe. Com cerca de 23% de positivos a classe não é rara, e sem pesos a
+probabilidade sai calibrada: "35%" quer dizer 35% mesmo. É essa probabilidade que vira o "atraso
+esperado" em reais.
+
+## Validação fora do tempo
+
+Um sorteio aleatório de treino e teste misturaria meses e deixaria o modelo aprender com o futuro.
+Usei uma **validação fora do tempo, com janela que cresce**. Para cada mês $m$ de agosto a novembro:
+
+1. o modelo é treinado só com os títulos cujo desfecho já era conhecido 5 dias antes do início do mês,
+   isto é, $v_i + `r G` \le \text{início}(m) - `r M$target$lead_days`$;
+2. ele prevê todos os títulos que vencem em $m$.
+
+```{r backtest}
+bt <- M$backtest
+mes <- function(x) paste0(c("jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez")[as.integer(substr(x, 6, 7))], "/", substr(x, 3, 4))
+d <- tibble::tibble(`Mês previsto` = mes(bt$month), `Treino até` = dtb(bt$train_cutoff), `Títulos no treino` = bt$n_train,
+                    `Títulos previstos` = bt$n_eval, `Atrasos` = bt$positives_eval,
+                    `AUC regra` = dec(bt$auc_regra_historico, 0.01), `AUC logística` = dec(bt$auc_logistic_regression, 0.01),
+                    `AUC boosting` = dec(bt$auc_hist_gradient_boosting, 0.01))
+tab(d, "Validação mês a mês (ROC-AUC)", align = c("l", "l", rep("r", 6)))
+```
+
+Agosto a outubro escolhem o modelo e o corte de risco. **Novembro é o teste, olhado uma vez só**,
+depois de tudo decidido.
+
+**Escolha do modelo.** Ganhou quem teve a maior **PR-AUC** (área sob a curva de precisão e
+recall) de agosto a outubro. Escolhi essa métrica porque a pergunta do negócio é "dos que eu
+marcar, quantos atrasam de fato?", e ela mede isso melhor que a ROC-AUC quando os positivos são
+minoria.
+
+```{r candidatos}
+cd <- M$candidates
+d <- tibble::tibble(Modelo = c("Regra simples", "Regressão logística", "Gradient boosting"),
+                    `PR-AUC` = dec(c(cd$regra_historico$val_pr_auc, cd$logistic_regression$val_pr_auc, cd$hist_gradient_boosting$val_pr_auc)),
+                    `ROC-AUC` = dec(c(cd$regra_historico$val_roc_auc, cd$logistic_regression$val_roc_auc, cd$hist_gradient_boosting$val_roc_auc)),
+                    Brier = c("–", dec(cd$logistic_regression$val_brier), dec(cd$hist_gradient_boosting$val_brier)))
+tab(d, "Validação (agosto a outubro juntos)", align = c("l", "r", "r", "r"))
+```
+
+A logística ganhou na PR-AUC e no Brier, que é o erro quadrático médio da probabilidade
+($\frac{1}{n}\sum(\hat p_i - y_i)^2$, quanto menor melhor). Ela também é a mais fácil de explicar.
+O modelo final é a logística **retreinada com os `r M$dataset$labeled` títulos** de desfecho conhecido.
+
+## O corte de risco e as classes
+
+O corte que separa o risco "alto" foi o que maximiza o F1 na validação, a média harmônica entre
+precisão e recall:
+$$F_1 = \frac{2 \cdot \text{precisão} \cdot \text{recall}}{\text{precisão} + \text{recall}} \quad\Rightarrow\quad \tau = `r m(dec(M$threshold, 0.001))`$$
+As classes saem desse corte: **alto** se $\hat p \ge \tau$; **médio** se $\tau/2 \le \hat p < \tau$;
+**baixo** se $\hat p < \tau/2$. O corte parece baixo, mas é coerente com a base. Cerca de 23% dos
+títulos atrasam, então uma chance acima de `r pct(M$threshold)` já está bem acima da média. Cada classe
+tem uma ação sugerida: contato humano, lembrete reforçado e régua automática.
+
+## Resultado
+
+```{r teste}
+mt <- M$metrics_test; mb <- M$metrics_test_baseline; mo <- M$metrics_oot; ob <- M$metrics_oot_baseline
+row <- function(x) c(dec(x$roc_auc, 0.01), dec(x$pr_auc, 0.01), pct(x$precision), pct(x$recall), pct(x$accuracy))
+d <- rbind(row(mt), row(mb), row(mo), row(ob))
+d <- cbind(c("Modelo · teste (nov)", "Regra · teste (nov)", "Modelo · ago a nov", "Regra · ago a nov"),
+           c(mt$n, mb$n, mo$n, ob$n), d)
+colnames(d) <- c("Conjunto", "Títulos", "ROC-AUC", "PR-AUC", "Precisão", "Recall", "Acurácia")
+tab(as.data.frame(d), "Desempenho fora do tempo", align = c("l", rep("r", 6)))
+```
+
+No teste de novembro, o modelo marcou `r mt$confusion_matrix$tp + mt$confusion_matrix$fp` títulos como
+risco alto e acertou `r mt$confusion_matrix$tp`. Deixou passar `r mt$confusion_matrix$fn` dos
+`r mt$positives` atrasos. Com só `r mt$n` títulos, a ROC-AUC tem um intervalo de 95% largo, de
+`r dec(mt$roc_auc_ci95[1], 0.01)` a `r dec(mt$roc_auc_ci95[2], 0.01)`. Calculei esse intervalo por
+bootstrap: sorteei os títulos com reposição 2.000 vezes e peguei os percentis 2,5 e 97,5. Juntando
+agosto a novembro (`r mo$n` títulos), o intervalo fecha em `r dec(mo$roc_auc_ci95[1], 0.01)` a
+`r dec(mo$roc_auc_ci95[2], 0.01)`, contra `r dec(ob$roc_auc_ci95[1], 0.01)` a
+`r dec(ob$roc_auc_ci95[2], 0.01)` da regra simples.
+
+A regra simples tem recall maior porque marca quase todo mundo que já atrasou uma vez: tem
+`r ob$confusion_matrix$fp` falsos alarmes contra `r mo$confusion_matrix$fp` do modelo. Para uma equipe que
+liga para cada cliente marcado, o número de falsos alarmes é o custo que importa.
+
+**A leitura de negócio: o ganho.** Ordenando os títulos do maior para o menor risco, quanto dos
+atrasos aparece nos primeiros $k\%$?
+$$\text{ganho}(k) = \frac{\text{atrasos graves entre os } k\% \text{ de maior risco}}{\text{todos os atrasos graves}}$$
+
+```{r ganho, fig.height=2.4}
+lf <- M$lift; lb <- M$lift_baseline
+g <- rbind(data.frame(k = c(0, lf$top_pct), v = c(0, lf$late_captured_pct), s = "Modelo"),
+           data.frame(k = c(0, lb$top_pct), v = c(0, lb$late_captured_pct), s = "Regra simples"),
+           data.frame(k = c(0, 100), v = c(0, 100), s = "Ao acaso"))
+ggplot(g, aes(k, v, colour = s, linetype = s)) + geom_line(linewidth = 0.7) +
+  geom_point(data = subset(g, s == "Modelo"), size = 1.3) +
+  scale_colour_manual(values = c(Modelo = COR$laranja, `Regra simples` = COR$ink2, `Ao acaso` = COR$cinza)) +
+  scale_linetype_manual(values = c(Modelo = "solid", `Regra simples` = "solid", `Ao acaso` = "dashed")) +
+  scale_x_continuous(labels = function(x) paste0(x, "%"), breaks = seq(0, 100, 20)) +
+  scale_y_continuous(labels = function(x) paste0(x, "%")) +
+  labs(x = "títulos olhados, do maior risco para o menor", y = "atrasos encontrados",
+       title = "Ganho acumulado, agosto a novembro (fora do tempo)")
+```
+
+Olhando os 30% de maior risco, o modelo encontra `r pct(lf$late_captured_pct[3] / 100)` dos atrasos
+graves, e a regra simples encontra `r pct(lb$late_captured_pct[3] / 100)`. Esse é o "acerto na
+validação" mostrado na aba do classificador.
+
+**Calibração.** Separei as previsões em 5 grupos de mesmo tamanho e comparei a probabilidade média
+prevista com a taxa observada:
+
+```{r calib}
+cb <- M$calibration
+d <- tibble::tibble(Grupo = seq_len(nrow(cb)), `Títulos` = cb$n, `Prob. média prevista` = pct(cb$predicted, 0.1),
+                    `Taxa observada` = pct(cb$observed, 0.1))
+tab(d, "Calibração fora do tempo (agosto a novembro)", align = c("l", "r", "r", "r"))
+```
+
+Nos grupos de baixo risco, o previsto e o observado ficam próximos. No quarto grupo, o modelo
+subestima (`r pct(cb$predicted[4], 0.1)` previsto contra `r pct(cb$observed[4], 0.1)` observado), o que é
+coerente com a alta do atraso em novembro. Por isso o "atraso esperado" de dezembro deve ser lido
+como um piso, não como uma previsão exata.
+
+## O que pesa no modelo
+
+```{r coef}
+cf <- M$coefficients; im <- M$feature_importance
+d <- tibble::tibble(`Variável` = cf$label, Coeficiente = dec(cf$coef, 0.01), `Razão de chances` = dec(cf$odds_ratio, 0.01))
+tab(d, "Coeficientes da regressão logística (variáveis padronizadas)", align = c("l", "r", "r"))
+```
+
+Leitura: a razão de chances $e^{\beta}$ diz quanto as chances de atraso se multiplicam quando a
+variável sobe um desvio padrão, com as outras paradas. Cliente sem histórico multiplica as chances
+por `r dec(cf$odds_ratio[cf$feature == "sem_historico"], 0.1)`, e cada desvio padrão a mais no maior atraso,
+por `r dec(cf$odds_ratio[cf$feature == "atraso_maximo_dias"], 0.1)`. O coeficiente negativo do saldo em aberto não
+quer dizer que dever mais seja bom. É efeito de variáveis que andam juntas: o saldo divide
+informação com os atrasos.
+
+Por isso também medi a **importância por permutação fora do tempo**. Em cada mês de validação,
+embaralhei uma variável 30 vezes no mês que o modelo nunca viu e medi quanto a ROC-AUC caiu. Depois
+fiz a média ponderada pelo número de títulos do mês. Quase todo o poder vem de duas variáveis:
+**`r tolower(im$label[1])`** (queda de `r dec(im$importance[1], 0.01)` na AUC) e
+**`r tolower(im$label[2])`** (`r dec(im$importance[2], 0.01)`). As demais ficam perto de zero.
+
+**Motivos de cada previsão.** A aba do classificador mostra os motivos de cada cliente. Para cada
+variável $k$, a contribuição para o log das chances é $\beta_k z_{ik}$. Mostro no máximo três
+motivos, e só os que puxam o risco para cima de um jeito relevante ($\beta_k z_{ik} \ge 0{,}2$) e vêm de
+uma variável com efeito positivo ($\beta_k > 0$). Sem esse segundo filtro apareciam motivos sem
+sentido, como "saldo em aberto" para um cliente com saldo zero.
+
+## Os boletos de dezembro
+
+Os `r N$dezembro$boletos` boletos de dezembro vencem depois de 30/11. O dia da previsão seria
+$v_i - `r M$target$lead_days`$, mas não pode passar da data de referência, porque o futuro ainda não
+aconteceu. Então todos são avaliados com o histórico de 30/11.
+
+```{r dez}
+pc <- N$dezembro$por_classe
+d <- tibble::tibble(Classe = c("Alto", "Médio", "Baixo"), Boletos = sapply(pc, `[[`, "boletos"),
+                    Valor = brl(sapply(pc, `[[`, "valor")))
+tab(d, "Boletos de dezembro por classe de risco", align = c("l", "r", "r"))
+```
+
+$$\text{atraso esperado} = \sum_{i \in \text{dezembro}} \hat p_i\, V_i = `r brlm(N$dezembro$atraso_esperado)` \quad\text{de}\quad `r brlm(N$dezembro$valor)` \text{ a vencer}$$
+
+# Limitações
+
+* **Pouco dado.** São seis meses e `r B$clientes` clientes. Novembro, o mês mais importante para a
+  tendência, tem só `r MD$nov_titulos` títulos avaliáveis. Todos os números do modelo têm intervalos
+  largos, e os do painel devem ser lidos como ordem de grandeza.
+* **Corte de `r G` dias.** Foi uma escolha minha (seção 4). As conclusões se mantêm de 5 a 15 dias, mas
+  um prazo oficial da empresa deveria substituí-lo.
+* **Cobrança e carteira misturadas.** Cada cliente tem um só responsável, então não dá para dizer se a
+  diferença entre as carteiras vem de quem cobra ou de quem é cobrado.
+* **Uma data de pagamento por título.** O valor de um pagamento parcial entra todo nessa data, tanto na foto do saldo de cada mês quanto nas
+  variáveis do modelo.
+* **Só o histórico interno.** O modelo não usa nenhuma informação externa (setor, porte, score de
+  crédito). Um cliente novo recebe só o peso da marca "sem histórico".
+* **Probabilidades em mês de alta.** O modelo foi treinado em meses com menos atraso e subestima um
+  pouco o risco num mês como novembro (seção 8.6).
+
+# Como reproduzir
+
+```text
+# 1. limpeza, na pasta limpeza/ (gera base_limpa.xlsx/.csv e copia o CSV para o app)
+Rscript -e "source('01_limpeza.R', encoding = 'UTF-8')"
+# 2. treino do modelo, na pasta classificador_risco/model/ (gera artifacts/)
+python -m riscoar.train
+# 3. números deste documento, na raiz do repositório
+python metodologia/exportar_numeros.py
+# 4. este PDF, na pasta metodologia/
+Rscript -e "rmarkdown::render('Metodologia.Rmd')"
+```
+
+| Conta | Onde está no código |
+|--------|----------|
+| Saldo, situação, aging, correções da base | `limpeza/01_limpeza.R` (etapas 2 a 8) |
+| Indicadores do topo | `painel.kpis` |
+| Saldo vencido no fim de cada mês | `painel.overdue_stock` |
+| Atraso grave e comparação dos mesmos dias | `painel.matured`, `painel.like_for_like` |
+| Clientes recorrentes, concentração, responsáveis | `painel.recurrence`, `painel.concentration`, `painel.by_owner` |
+| Recuperação e risco de perda | `painel.recovery`, `painel.aging` |
+| Frases das três conclusões | `painel.conclusions` |
+| Alvo do modelo | `riscoar.data.label_titles` |
+| Variáveis no dia da previsão | `riscoar.features.client_history` |
+| Validação, corte de risco, métricas | `riscoar.train` (`backtest`, `best_f1_threshold`, `lift_table`) |
+| Motivos de cada previsão | `riscoar.train.explain` |

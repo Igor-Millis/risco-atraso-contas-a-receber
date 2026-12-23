@@ -1,0 +1,19 @@
+# Tema claro com a estética do site da AEVO: branco, grafite e laranja, Nunito nos títulos.
+[theme]
+base = "light"
+primaryColor = "#D9661F"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#FEF8F4"
+textColor = "#333137"
+borderColor = "#EBEAEB"
+font = "Nunito Sans:https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@300;400;600;700&display=swap"
+headingFont = "Nunito:https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800&display=swap"
+
+[client]
+toolbarMode = "minimal"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

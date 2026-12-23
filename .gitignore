@@ -1,0 +1,26 @@
+# Material original do case: não é redistribuído
+Case Est*.pdf
+Case Est*.xlsx
+*.xlsx
+!limpeza/base_limpa.xlsx
+
+# Configuração local do editor
+.claude/
+
+# Saídas intermediárias da limpeza (o app usa a cópia em classificador_risco/model/data)
+limpeza/base_limpa.rds
+limpeza/base_limpa.csv
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+*_cache/
+*_files/
+
+# Python
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+classificador_risco/model/artifacts/

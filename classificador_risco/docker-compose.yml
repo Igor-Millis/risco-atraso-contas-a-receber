@@ -1,0 +1,42 @@
+# Sobe o projeto inteiro com um comando:
+#     docker compose up --build
+#
+# Ordem: model (treina, pontua a carteira e encerra) -> api (espera o modelo)
+#        -> webapp (espera a API ficar saudável)
+
+name: riscoar
+
+services:
+  model:
+    build: ./model
+    volumes:
+      - artifacts:/app/artifacts
+
+  api:
+    build: ./api
+    ports:
+      - "127.0.0.1:8000:8000"   # só localhost: não exponho a API na rede
+    environment:
+      MODEL_DIR: /app/artifacts
+      ALLOWED_ORIGINS: http://localhost:8501
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - artifacts:/app/artifacts:ro   # a API só lê o modelo e a carteira
+    depends_on:
+      model:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  webapp:
+    build: ./webapp
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      API_URL: http://api:8000      # "api" é o nome do serviço na rede do compose
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  artifacts:

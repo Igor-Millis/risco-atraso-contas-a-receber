@@ -1,0 +1,52 @@
+# Configuração do treino.
+# Tudo que é premissa de negócio fica aqui, pra não ter número mágico espalhado no código.
+
+data:
+  # Gerado pelo script de limpeza em R (limpeza/01_limpeza.R), que copia o CSV pra cá.
+  path: data/base_limpa.csv
+  # Data de referência do case: tudo que aconteceu depois dela é "futuro".
+  reference_date: "2026-11-30"
+
+target:
+  # "Atraso grave": o título NÃO está quitado (pago integralmente) até X dias depois do vencimento.
+  # Um título pago só em parte continua com saldo, então conta como atraso (regra do enunciado).
+  grace_days: 15
+
+scoring:
+  # O score é calculado X dias ANTES do vencimento. É a hora em que a régua de cobrança
+  # ainda consegue agir (lembrete, contato preventivo). As variáveis só usam o que já
+  # era conhecido nesse dia. Nada do próprio título nem do futuro entra.
+  lead_days: 5
+
+split:
+  # Validação fora do tempo (out-of-time). Para cada mês de vencimento, o modelo é treinado
+  # só com títulos cujo desfecho já era conhecido no início daquele mês e prevê o mês.
+  # Agosto a outubro escolhem o modelo e o threshold; novembro é o teste, olhado uma vez só.
+  validation_months: ["2026-08", "2026-09", "2026-10"]
+  test_months: ["2026-11"]
+  random_state: 42
+
+# Os candidatos que eu comparo. Ganha quem tiver o maior PR-AUC na validação.
+# A base é pequena (~160 títulos rotulados), então os dois são bem regularizados.
+models:
+  logistic_regression:
+    C: 0.5
+    max_iter: 2000
+  hist_gradient_boosting:
+    learning_rate: 0.05
+    max_iter: 150
+    max_leaf_nodes: 8
+    min_samples_leaf: 10
+    l2_regularization: 1.0
+
+# Threshold: o corte que maximiza o F1 na validação. Ele define a classe "alto";
+# "médio" vai da metade do threshold até ele; "baixo" fica abaixo da metade.
+threshold:
+  metric: f1
+
+output:
+  dir: artifacts
+  model_file: model.joblib
+  metadata_file: metadata.json
+  portfolio_file: carteira.json
+  clients_file: clientes.json

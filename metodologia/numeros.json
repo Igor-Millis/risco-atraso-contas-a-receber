@@ -1,0 +1,426 @@
+{
+  "data_referencia": "2026-11-30",
+  "grace_days": 15,
+  "loss_days": 60,
+  "base": {
+    "titulos": 304,
+    "clientes": 44,
+    "responsaveis": [
+      "Carla",
+      "Rafael"
+    ],
+    "primeiro_vencimento": "2026-06-05",
+    "ultimo_vencimento": "2026-12-25",
+    "valor_total": 1470123.8,
+    "situacao": {
+      "Quitado": 240,
+      "A vencer": 39,
+      "Vencido": 25
+    },
+    "tipo_pagamento": {
+      "Integral": 240,
+      "Sem pagamento": 58,
+      "Parcial": 6
+    }
+  },
+  "kpis": {
+    "saldo_vencido": 107538.95,
+    "carteira_vencida": 1255220.4,
+    "taxa_inadimplencia": 0.0857,
+    "titulos_vencidos": 25,
+    "clientes_inadimplentes": 17,
+    "clientes_total": 44,
+    "saldo_a_vencer": 194324.15,
+    "titulos_a_vencer": 39,
+    "pct_saldo_mais_15_dias": 0.8743,
+    "saldo_risco_perda": 20995.0,
+    "atraso_medio_ponderado": 40.7348,
+    "primeiro_vencimento": "2026-06-05"
+  },
+  "parciais": {
+    "titulos": 6,
+    "valor": 40100.0,
+    "pago": 30898.5,
+    "saldo": 9201.5
+  },
+  "status": {
+    "divergentes": 5,
+    "valor_divergente": 30030.0,
+    "tabela": {
+      "Em aberto": {
+        "A vencer": 39,
+        "Quitado": 5,
+        "Vencido": 19
+      },
+      "Pago": {
+        "A vencer": 0,
+        "Quitado": 235,
+        "Vencido": 0
+      },
+      "Pago parcial": {
+        "A vencer": 0,
+        "Quitado": 0,
+        "Vencido": 6
+      }
+    }
+  },
+  "estoque": [
+    {
+      "data": "2026-06-30",
+      "rotulo": "jun/26",
+      "saldo_vencido": 25730.8,
+      "titulos": 6,
+      "valor_vencido": 197803.4,
+      "taxa": 0.1300826983
+    },
+    {
+      "data": "2026-07-31",
+      "rotulo": "jul/26",
+      "saldo_vencido": 17805.9,
+      "titulos": 4,
+      "valor_vencido": 395606.8,
+      "taxa": 0.0450090848
+    },
+    {
+      "data": "2026-08-31",
+      "rotulo": "ago/26",
+      "saldo_vencido": 30563.35,
+      "titulos": 8,
+      "valor_vencido": 610510.2000000001,
+      "taxa": 0.0500619809
+    },
+    {
+      "data": "2026-09-30",
+      "rotulo": "set/26",
+      "saldo_vencido": 53905.8,
+      "titulos": 14,
+      "valor_vencido": 825413.6,
+      "taxa": 0.0653076227
+    },
+    {
+      "data": "2026-10-31",
+      "rotulo": "out/26",
+      "saldo_vencido": 71462.35,
+      "titulos": 17,
+      "valor_vencido": 1040317.0,
+      "taxa": 0.06869286
+    },
+    {
+      "data": "2026-11-30",
+      "rotulo": "nov/26",
+      "saldo_vencido": 107538.95,
+      "titulos": 25,
+      "valor_vencido": 1255220.4000000001,
+      "taxa": 0.0856733606
+    }
+  ],
+  "mesmos_dias": {
+    "dia_corte": 15,
+    "tabela": [
+      {
+        "rotulo": "jun/26",
+        "titulos": 26,
+        "atrasos": 7,
+        "valor": 128308.25,
+        "valor_grave": 31264.9,
+        "taxa_valor": 0.2436702239,
+        "taxa_titulos": 0.2692307692
+      },
+      {
+        "rotulo": "jul/26",
+        "titulos": 26,
+        "atrasos": 3,
+        "valor": 128308.25,
+        "valor_grave": 11840.0,
+        "taxa_valor": 0.0922777764,
+        "taxa_titulos": 0.1153846154
+      },
+      {
+        "rotulo": "ago/26",
+        "titulos": 27,
+        "atrasos": 8,
+        "valor": 135608.25,
+        "valor_grave": 36827.45,
+        "taxa_valor": 0.2715723417,
+        "taxa_titulos": 0.2962962963
+      },
+      {
+        "rotulo": "set/26",
+        "titulos": 27,
+        "atrasos": 8,
+        "valor": 135608.25,
+        "valor_grave": 35214.9,
+        "taxa_valor": 0.2596811035,
+        "taxa_titulos": 0.2962962963
+      },
+      {
+        "rotulo": "out/26",
+        "titulos": 27,
+        "atrasos": 7,
+        "valor": 135608.25,
+        "valor_grave": 39337.45,
+        "taxa_valor": 0.29008154,
+        "taxa_titulos": 0.2592592593
+      },
+      {
+        "rotulo": "nov/26",
+        "titulos": 27,
+        "atrasos": 11,
+        "valor": 135608.25,
+        "valor_grave": 62074.9,
+        "taxa_valor": 0.4577516486,
+        "taxa_titulos": 0.4074074074
+      }
+    ],
+    "nov_atrasos": 11,
+    "nov_titulos": 27,
+    "base_atrasos": 33,
+    "base_titulos": 133,
+    "base_taxa_titulos": 0.2481,
+    "base_taxa_valor": 0.2329,
+    "p_binomial": 0.0502,
+    "p_fisher": 0.0758
+  },
+  "comparacao_ingenua": {
+    "nov_taxa_titulos": 0.4074,
+    "meses_inteiros_taxa_titulos": 0.2037,
+    "meses_inteiros_taxa_valor": 0.1957,
+    "dias_1_corte_taxa_titulos": 0.2481,
+    "dias_1_corte_n": 133,
+    "dias_depois_corte_taxa_titulos": 0.1325,
+    "dias_depois_corte_n": 83
+  },
+  "recorrencia": {
+    "clientes": 44,
+    "recorrentes": 14,
+    "atrasos_total": 55,
+    "atrasos_recorrentes": 49,
+    "nunca": 24,
+    "um_atraso": 6,
+    "saldo_recorrentes": 83137.5,
+    "saldo_total": 107538.95,
+    "titulos_por_cliente_min": 3,
+    "titulos_por_cliente_max": 6,
+    "distribuicao": {
+      "0": 24,
+      "1": 6,
+      "2": 4,
+      "3": 3,
+      "4": 4,
+      "5": 2,
+      "6": 1
+    }
+  },
+  "concentracao": {
+    "top": [
+      {
+        "cliente": "Telecom Conecta Ltda",
+        "saldo": 29400.0,
+        "pct": 0.2733893162,
+        "pct_acumulado": 0.2733893162
+      },
+      {
+        "cliente": "Imobiliária Casa Certa Ltda",
+        "saldo": 19600.0,
+        "pct": 0.1822595441,
+        "pct_acumulado": 0.4556488603
+      },
+      {
+        "cliente": "Construtora Horizonte Ltda",
+        "saldo": 9800.0,
+        "pct": 0.0911297721,
+        "pct_acumulado": 0.5467786323
+      },
+      {
+        "cliente": "Cooperativa Terra Boa",
+        "saldo": 7300.0,
+        "pct": 0.0678823812,
+        "pct_acumulado": 0.6146610135
+      },
+      {
+        "cliente": "Pet Shop Amigo Fiel Ltda",
+        "saldo": 7200.0,
+        "pct": 0.0669524856,
+        "pct_acumulado": 0.6816134991
+      }
+    ],
+    "clientes_com_saldo": 17
+  },
+  "responsaveis": [
+    {
+      "responsavel": "Carla",
+      "clientes": 22,
+      "clientes_inadimplentes": 10,
+      "clientes_recorrentes": 10,
+      "titulos_vencidos": 13,
+      "carteira_vencida": 646100.2,
+      "saldo_vencido": 76234.0,
+      "taxa": 0.1179909865,
+      "taxa_atraso_grave": 0.32,
+      "pct_saldo_vencido": 0.708896637
+    },
+    {
+      "responsavel": "Rafael",
+      "clientes": 22,
+      "clientes_inadimplentes": 7,
+      "clientes_recorrentes": 4,
+      "titulos_vencidos": 12,
+      "carteira_vencida": 609120.2,
+      "saldo_vencido": 31304.95,
+      "taxa": 0.0513937151,
+      "taxa_atraso_grave": 0.1271186441,
+      "pct_saldo_vencido": 0.291103363
+    }
+  ],
+  "recuperacao": {
+    "titulos": 34,
+    "valor": 146570.85,
+    "recebido": 125575.85,
+    "pct_recebido": 0.8568,
+    "quitados": 28,
+    "dias_mediana": 27.0,
+    "primeiro": "2026-06-05",
+    "ultimo": "2026-09-25",
+    "saldo_risco_perda": 20995.0,
+    "titulos_risco_perda": 6
+  },
+  "aging": [
+    {
+      "faixa": "01-15 dias",
+      "titulos": 7,
+      "saldo": 13512.5,
+      "clientes": 7,
+      "pct_saldo": 0.1256521474
+    },
+    {
+      "faixa": "16-30 dias",
+      "titulos": 7,
+      "saldo": 48087.45,
+      "clientes": 7,
+      "pct_saldo": 0.4471630976
+    },
+    {
+      "faixa": "31-60 dias",
+      "titulos": 5,
+      "saldo": 24944.0,
+      "clientes": 5,
+      "pct_saldo": 0.2319531667
+    },
+    {
+      "faixa": "61-90 dias",
+      "titulos": 2,
+      "saldo": 11250.0,
+      "clientes": 2,
+      "pct_saldo": 0.1046132587
+    },
+    {
+      "faixa": "Mais de 90 dias",
+      "titulos": 4,
+      "saldo": 9745.0,
+      "clientes": 4,
+      "pct_saldo": 0.0906183295
+    }
+  ],
+  "conclusoes": [
+    {
+      "tema": "tendência",
+      "titulo": "O atraso quase dobrou em novembro",
+      "numero": "46%",
+      "frase": "do valor que venceu de 1 a 15/11 não foi pago em 15 dias (R$ 62,1 mil), contra 23% nos mesmos dias de vencimento de junho a outubro.",
+      "base": 0.2329,
+      "atual": 0.4578
+    },
+    {
+      "tema": "concentração",
+      "titulo": "O atraso é hábito de poucos clientes",
+      "numero": "89%",
+      "frase": "dos atrasos graves vieram de 14 dos 44 clientes, que atrasaram duas vezes ou mais. Eles carregam 77% do saldo vencido, e 24 clientes nunca passaram de 15 dias.",
+      "recorrentes": 14,
+      "nunca": 24
+    },
+    {
+      "tema": "recuperação",
+      "titulo": "Quase todo atraso vira caixa, um mês depois",
+      "numero": "86%",
+      "frase": "do valor que atrasou mais de 15 dias de junho a setembro já foi recebido, com mediana de 27 dias após o vencimento. A perda provável está nos R$ 21,0 mil vencidos há mais de 60 dias."
+    }
+  ],
+  "atraso_quitados": {
+    "n": 240,
+    "faixas": {
+      "até o vencimento": 118,
+      "1 a 5 dias": 70,
+      "6 a 15 dias": 18,
+      "16 a 30 dias": 19,
+      "31 a 60 dias": 15,
+      "mais de 60 dias": 0
+    }
+  },
+  "sensibilidade_corte": [
+    {
+      "corte": 5,
+      "titulos": 260,
+      "atrasos": 77,
+      "taxa": 0.2962,
+      "recorrentes": 14,
+      "pct_recorrentes": 0.8961,
+      "titulos_novembro": 44
+    },
+    {
+      "corte": 10,
+      "titulos": 251,
+      "atrasos": 64,
+      "taxa": 0.255,
+      "recorrentes": 14,
+      "pct_recorrentes": 0.8906,
+      "titulos_novembro": 35
+    },
+    {
+      "corte": 15,
+      "titulos": 243,
+      "atrasos": 55,
+      "taxa": 0.2263,
+      "recorrentes": 14,
+      "pct_recorrentes": 0.8909,
+      "titulos_novembro": 27
+    },
+    {
+      "corte": 20,
+      "titulos": 235,
+      "atrasos": 46,
+      "taxa": 0.1957,
+      "recorrentes": 11,
+      "pct_recorrentes": 0.8043,
+      "titulos_novembro": 19
+    },
+    {
+      "corte": 30,
+      "titulos": 216,
+      "atrasos": 26,
+      "taxa": 0.1204,
+      "recorrentes": 8,
+      "pct_recorrentes": 0.7692,
+      "titulos_novembro": 0
+    }
+  ],
+  "dezembro": {
+    "boletos": 39,
+    "clientes": 39,
+    "valor": 194324.15,
+    "atraso_esperado": 59507.35,
+    "por_classe": {
+      "alto": {
+        "boletos": 14,
+        "valor": 72234.9
+      },
+      "médio": {
+        "boletos": 2,
+        "valor": 9190.0
+      },
+      "baixo": {
+        "boletos": 23,
+        "valor": 112899.25
+      }
+    }
+  }
+}

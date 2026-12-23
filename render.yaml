@@ -1,0 +1,12 @@
+# Deploy no Render: um único web service Docker, plano grátis.
+# A imagem é a de classificador_risco/Dockerfile: treina o modelo no build, sobe a API
+# em 127.0.0.1 e expõe o Streamlit na porta PORT que o Render injeta.
+services:
+  - type: web
+    name: risco-atraso-contas-a-receber
+    runtime: docker
+    plan: free
+    dockerContext: ./classificador_risco
+    dockerfilePath: ./classificador_risco/Dockerfile
+    healthCheckPath: /_stcore/health
+    autoDeploy: true
